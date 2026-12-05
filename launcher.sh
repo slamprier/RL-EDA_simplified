@@ -7,6 +7,7 @@
 # 2. sources the param grid file and writes  configs.csv  (one line per configuration: config,key1,key2,...)
 # 3. runs  srun_job.sh <config idx> ...  for every configuration: in background processes (--local) or as a SLURM
 #    job array (Jean Zay by default, --hacienda, or any slurm cluster with --partition / --account)
+#    launch_command.txt (command line, date, git commit, config, param grid) and param_grid_used.sh are written there
 # 4. each job writes in  $racine/xp/<nom_xps>/results/<array id>_<config idx>/  (local_<config idx> in local mode):
 #    setter_conf.yaml, curve.csv, final_scores.csv, summary.yaml, main.log
 # Then:  python summarize_allres.py $racine/xp/<nom_xps>      (or summarize_res.py, see README)
@@ -31,6 +32,10 @@
 
 nom_projet="rl_eda"   # on Jean Zay: venv created with  python -m venv $WORK/envs/$nom_projet
 account="kni"         # Jean Zay project (kni@v100, kni@a100, kni@h100, kni@cpu)
+
+# exact command line, written in the xp dir (launch_command.txt) once it is created
+launch_cmd="bash launcher.sh$(printf ' %q' "$@")"
+launch_dir=$(pwd)
 
 nom_xps=$1
 if [[ -z "$nom_xps" || "$nom_xps" =~ ^-- ]]; then
@@ -236,6 +241,21 @@ else   # no rsync: same copy with tar
         --exclude='./results' --exclude='./xp' --exclude='./logs' --exclude='./summaries' --exclude='*.out' \
         -cf - . | tar -xf - -C "$xp_dir" || { echo "Erreur de copie vers $xp_dir"; exit 1; }
 fi
+
+# keep the launch command, the hydra config and the param grid actually used
+cp "$param_grid_file" "$xp_dir/param_grid_used.sh"
+{
+    echo "# $(date '+%Y-%m-%d %H:%M:%S')  $(hostname)  user=$USER"
+    echo "# from: $launch_dir"
+    if git -C "$ref_dir" rev-parse --git-dir > /dev/null 2>&1; then
+        echo "# git: branch $(git -C "$ref_dir" rev-parse --abbrev-ref HEAD), commit $(git -C "$ref_dir" rev-parse --short HEAD)"
+        dirty=$(git -C "$ref_dir" status --porcelain --untracked-files=no | tr '\n' ' ')
+        [[ -n "$dirty" ]] && echo "# uncommitted changes in: $dirty"
+    fi
+    echo "# hydra config: ${config_name:-config_base}   param grid: $param_grid_file (copy: param_grid_used.sh)"
+    [[ -n "$overrides" ]] && echo "# overrides: $overrides"
+    echo "cd $launch_dir && $launch_cmd"
+} > "$xp_dir/launch_command.txt"
 
 cd "$xp_dir" || exit 1
 echo "On se trouve dans $(pwd)"
