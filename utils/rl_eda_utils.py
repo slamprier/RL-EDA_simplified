@@ -120,8 +120,11 @@ class LinearPerVariable(torch.nn.Module):
         self.reset_parameters()
 
     def reset_parameters(self):
-        # same initialization convention as LinearCustom
-        stdv = 1. / math.sqrt(self.weight.size(3))
+        # U(-1/sqrt(in_features), 1/sqrt(in_features)), as the per-variable layers of the paper's code
+        # (GoudetOlivier/RL-EDA, LinearCustom with shareParameters=False: weight (inst, vars, in, out), size(2) = in).
+        # Not 1/sqrt(out_features): with 2n one-hot inputs, that saturates the tanh and gives peaked, context-dependent
+        # initial conditionals.
+        stdv = 1. / math.sqrt(self.in_features)
         self.weight.data.uniform_(-stdv, stdv)
         if self.bias is not None:
             self.bias.data.uniform_(-stdv, stdv)
