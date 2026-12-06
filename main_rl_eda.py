@@ -51,7 +51,7 @@ if __name__ == '__main__':
     parser.add_argument('--adv', type=str, default="old", choices=["old", "ties", "ties_pos"], help='advantages: old (arbitrary tie-break), ties (tie-averaged), ties_pos (positive part of U, tie-averaged)')
     parser.add_argument('--surrogate', type=str, default="ratio_gen", choices=["ratio_gen", "ratio_train", "log"], help='surrogate: ratio with old policy in generation context, ratio with old policy in training context, or log-likelihood (IGO-ML)')
     parser.add_argument('--kl', type=str, default="full_cross", choices=["full_cross", "full_gen", "full_train", "k1_cross", "k1_gen", "k1_train"], help='KL regularization variant')
-    parser.add_argument('--train_hidden', action=argparse.BooleanOptionalAction, default=True, help='train the input and hidden layers of the generator (--no-train_hidden: only the output layer is trained, as in the original code)')
+    parser.add_argument('--train_hidden', type=str, default="true", choices=["true", "false", "input"], help='true: train all the layers of the generator; false: only the output layer (original code of this repository); input: input and output layers, hidden layers frozen (paper code)')
     parser.add_argument('--tag', type=str, default="", help='optional tag added to the result file name')
     parser.add_argument('--instances_dir', type=str, default="instances", help='directory containing the QUBO, nk and nk3 instance folders')
 
@@ -81,7 +81,7 @@ if __name__ == '__main__':
         type_instance) + "_lambda_" + str(args.lambda_) + "_beta_" + str(args.beta) + "_nb_train_" + str(
         args.nb_train) + "_L_" + str(numberHiddenLayersG) + "_nh_" + str(nh) + "_activation_" + str(activation) \
         + "_gen_" + args.gen_order + "_train_" + args.train_order + "_adv_" + args.adv + "_sur_" + args.surrogate \
-        + "_kl_" + args.kl + "_trainhid_" + str(int(args.train_hidden)) + "_share_" + str(int(args.share_params)) \
+        + "_kl_" + args.kl + "_trainhid_" + args.train_hidden + "_share_" + str(int(args.share_params)) \
         + (("_" + args.tag) if args.tag else "") + "_" + datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S") \
         + "_" + str(args.seed) + ".txt"
 

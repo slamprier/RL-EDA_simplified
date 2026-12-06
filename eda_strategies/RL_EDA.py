@@ -27,7 +27,8 @@ import copy
 #                 "k1_cross"   -> log pi_old(x_k|sigma_G ctx) - log pi_theta(x_k|sigma_T ctx)  (sequence-level KL, paper after correction)
 #                 "k1_gen"     -> log pi_old(x_k|sigma_G ctx) - log pi_theta(x_k|sigma_G ctx)
 #                 "k1_train"   -> log pi_old(x_k|sigma_T ctx) - log pi_theta(x_k|sigma_T ctx)
-#   train_hidden: train the input and hidden layers (default) or only the output layer (original code)
+#   train_hidden: True (default) train all the layers; False only the output layer (original code of this repository);
+#                 "input" the input and output layers, hidden layers frozen (paper code, GoudetOlivier/RL-EDA)
 #   share_params: one network shared by all variables (default, code of this repository) or one network per variable (standard version of the paper)
 #   distill_gamma: weight gamma >= 0 of an optional order-distillation term (0 = off), added to the maximized objective:
 #                 gamma * mean_{m,k} log pi_theta(x^m_k | sigma_T^m ctx),  x^m ~ pi_old(.|sigma_G^m),

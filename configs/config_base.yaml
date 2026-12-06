@@ -44,7 +44,8 @@ rho: 0.1                         # PBIL
 #   share_params=true : relu, 100 neurons, int(max(0, log2(N) + max_card - 8)) hidden layers
 #   share_params=false: Tanh, 20 neurons, 0 extra hidden layer (1 hidden layer per variable, paper's standard version))
 share_params: true
-train_hidden: true               # false: only the output layer is trained (original code)
+train_hidden: true               # true: all layers trained | false: only the output layer (original code of this repo)
+                                 # | input: input + output layers, hidden nh->nh layers frozen (paper code)
 numberHiddenLayersG: -1
 nh: null
 activation: null

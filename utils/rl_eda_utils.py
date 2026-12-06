@@ -150,6 +150,20 @@ class LinearPerVariable(torch.nn.Module):
 
 
 
+def normalize_train_hidden(value):
+    """True / False / "input" from a bool or a string (hydra, argparse): true, false, input."""
+    if isinstance(value, str):
+        v = value.strip().lower()
+        if v in ("true", "1", "yes"):
+            return True
+        if v in ("false", "0", "no"):
+            return False
+        if v == "input":
+            return "input"
+        raise ValueError("train_hidden must be true, false or input, not %r" % value)
+    return bool(value)
+
+
 class RL_EDA_generator(torch.nn.Module):
     """Ensemble of all the generators."""
 
@@ -164,7 +178,9 @@ class RL_EDA_generator(torch.nn.Module):
 
         train_hidden: if True, the input and hidden layers are registered as sub-modules and trained with the output
         layer; if False, they are kept in plain Python lists, so that they stay at their random initialization and only
-        the output layer is trained (behaviour of the original code).
+        the output layer is trained (behaviour of the original code of this repository); if "input", the input and
+        output layers are trained and the hidden layers (nh -> nh) stay at their random initialization (behaviour of the
+        paper's code, GoudetOlivier/RL-EDA, where the hidden layers are kept in a plain list).
         """
         super(RL_EDA_generator, self).__init__()
 
@@ -198,13 +214,13 @@ class RL_EDA_generator(torch.nn.Module):
         self.tensor_index_variables = index_variables.unsqueeze(0).unsqueeze(0).unsqueeze(3).unsqueeze(4).repeat([data_shape[0],size_pop,1,1,self.max_cat_size])
 
 
-        # Input and hidden layers: trained only if registered in a ModuleList (train_hidden=True)
+        # Input and hidden layers: trained only if registered in a ModuleList
+        #   train_hidden=True: input + hidden ; "input": input only ; False: none (the output layer is always trained)
+        train_hidden = normalize_train_hidden(train_hidden)
         self.train_hidden = train_hidden
         self.share_params = share_params
-        layer_list = torch.nn.ModuleList if train_hidden else list
-
-        self.list_input_layer = layer_list()
-        self.list_hidden_layer = layer_list()
+        self.list_input_layer = torch.nn.ModuleList() if train_hidden in (True, "input") else []
+        self.list_hidden_layer = torch.nn.ModuleList() if train_hidden is True else []
 
         if share_params:
             self.list_input_layer.append(LinearCustom(data_shape[0], nb_vars, size_data_input, nh, size_pop))

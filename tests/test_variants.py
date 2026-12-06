@@ -63,12 +63,15 @@ def test_identity_order():
 
 def test_train_hidden():
     n_params = {}
-    for th in (True, False):
-        s = RL_EDA(8, 6, 1.0, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "relu", train_hidden=th)
-        s.reset_learned_parameters(3)
-        n_params[th] = len(list(s.generator.parameters()))
-    # output layer only (weight + bias) vs input + 1 hidden + output layers
-    assert n_params[False] == 2 and n_params[True] == 6, n_params
+    for th in (True, False, "input", "false"):
+        for sp in (True, False):
+            s = RL_EDA(8, 6, 1.0, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "relu", train_hidden=th, share_params=sp)
+            s.reset_learned_parameters(3)
+            n_params[(th, sp)] = len(list(s.generator.parameters()))
+    # output layer only (weight + bias) / input + output / input + 1 hidden + output layers
+    for sp in (True, False):
+        assert n_params[(False, sp)] == 2 and n_params[("false", sp)] == 2, n_params
+        assert n_params[("input", sp)] == 4 and n_params[(True, sp)] == 6, n_params
     print("train_hidden: OK", n_params)
 
 

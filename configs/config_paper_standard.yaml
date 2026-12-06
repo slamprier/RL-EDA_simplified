@@ -1,4 +1,8 @@
-# Standard version of the paper: one network per variable, 1 hidden layer of 20 Tanh neurons
+# Standard version of the paper: one network per variable, Tanh, 20 neurons.
+# numberHiddenLayersG counts the nh -> nh layers after the input layer: 1 -> input (-> 20) + 1 hidden (20 -> 20) + output,
+# i.e. 2 hidden layers of 20, as the default of the paper's code (GoudetOlivier/RL-EDA, --numberHiddenLayersG 1).
+# (Appendix K.1 of the paper describes a single hidden layer of 20: numberHiddenLayersG=0.)
+# To match the paper's code, where the 20 -> 20 layer is not trained, use train_hidden=input.
 defaults:
   - config_base
   - _self_
@@ -6,4 +10,4 @@ defaults:
 share_params: false
 nh: 20
 activation: Tanh
-numberHiddenLayersG: 0
+numberHiddenLayersG: 1

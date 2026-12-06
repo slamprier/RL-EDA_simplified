@@ -17,7 +17,7 @@ python main_rl_eda.py QUBO 128 0 --verbose
 
 ## Variants of RL-EDA
 
-The following options of `main_rl_eda.py` select the variant. Defaults reproduce the original code, except `--train_hidden`, which is on by default (use `--no-train_hidden` to recover the original behaviour).
+The following options of `main_rl_eda.py` select the variant. Defaults reproduce the original code, except `--train_hidden`, which is `true` by default (use `--train_hidden false` to recover the original behaviour).
 
 Notation: $`\sigma_G`$ (resp. $`\sigma_T`$) is the generation (resp. training) order of an individual, and $`c^G_k`$ (resp. $`c^T_k`$) the context of $`x_k`$ in this order, i.e. the variables generated before $`x_k`$; $`\pi_{\text{old}}`$ is the policy that generated the population and $`\pi_\theta`$ the policy being trained; $`A_i`$ is the advantage of individual $`i`$.
 
@@ -28,8 +28,8 @@ Notation: $`\sigma_G`$ (resp. $`\sigma_T`$) is the generation (resp. training) o
 | `--adv` | `old` (default), `ties`, `ties_pos` | utilities $`U`$ linearly spaced in $`[-1,1]`$ over the sorted population, ties broken arbitrarily; same utility averaged over tied individuals; positive part $`\max(U,0)`$ averaged over ties |
 | `--surrogate` | `ratio_gen` (default), `ratio_train`, `log` | term weighted by $`A_i`$, for each variable $`k`$: $`\pi_\theta(x_k \mid c^T_k) / \pi_{\text{old}}(x_k \mid c^G_k)`$; $`\pi_\theta(x_k \mid c^T_k) / \pi_{\text{old}}(x_k \mid c^T_k)`$; $`\log \pi_\theta(x_k \mid c^T_k)`$ (IGO-ML) |
 | `--kl` | `full_cross` (default), `full_gen`, `full_train`, `k1_cross`, `k1_gen`, `k1_train` | `full_*`: exact per-variable divergence $`\mathrm{KL}\big(\pi_{\text{old}}(\cdot \mid c^a_k) \,\Vert\, \pi_\theta(\cdot \mid c^b_k)\big)`$; `k1_*`: sampled log-ratio $`\log \pi_{\text{old}}(x_k \mid c^a_k) - \log \pi_\theta(x_k \mid c^b_k)`$. The suffix gives $`(a,b)`$: `cross` = $`(G,T)`$, `gen` = $`(G,G)`$, `train` = $`(T,T)`$. `k1_cross` is the sequence-level KL of the corrected paper |
-| `--train_hidden` / `--no-train_hidden` | on by default | train the input and hidden layers of the generator, or only its output layer (original code) |
-| `--share_params` / `--no-share_params` | on by default | one network shared by all variables (input and hidden layers shared, one output head per variable), or one independent network per variable (standard version of the paper; then by default 1 hidden layer of 20 `Tanh` neurons, i.e. `--numberHiddenLayersG 0 --nh 20 --activation Tanh`) |
+| `--train_hidden` | `true` (default), `false`, `input` | train all the layers of the generator; only its output layer (original code of this repository); the input and output layers, the hidden `nh`→`nh` layers staying at their random initialization (paper's code, GoudetOlivier/RL-EDA) |
+| `--share_params` / `--no-share_params` | on by default | one network shared by all variables (input and hidden layers shared, one output head per variable), or one independent network per variable (standard version of the paper; then by default 1 hidden layer of 20 `Tanh` neurons, i.e. `--numberHiddenLayersG 0 --nh 20 --activation Tanh`; `config_paper_standard` uses 2, see below) |
 | `--distill_gamma` | `0` (default = off), $`\gamma \ge 0`$ | weight $`\gamma`$ of the optional order-distillation term (see below) |
 | `--distill_M` | `100` (default) | number $`M`$ of samples of the old model drawn at each update for the distillation term |
 
@@ -98,7 +98,7 @@ python main.py type_problem=QUBO dim=128 type_instance=0 adv=ties surrogate=rati
 python main.py --config-name=config_paper_standard          # variant yaml: defaults: [config_base, _self_]
 ```
 
-Variant yamls: `config_corrected` (ties, ratio_train, k1_cross), `config_paper_standard` (one network per variable, 1 x 20 Tanh), `config_paper_share` (share-params variant of the paper: one shared MLP, 2 x 100 Tanh, whatever N; `config_base` uses instead the code's adaptive depth `int(max(0, log2(N) + max_card - 8))` + 1 hidden layers and relu), `config_debug` (2 instances x 2 restarts, 500 evaluations, CPU). `device: auto` uses `cuda:0` if available, else the CPU.
+Variant yamls: `config_corrected` (ties, ratio_train, k1_cross), `config_paper_standard` (one network per variable, 2 x 20 Tanh, `numberHiddenLayersG: 1`, as the default of the paper's code; combine with `train_hidden=input` to freeze the 20→20 layer as that code does), `config_paper_share` (share-params variant of the paper: one shared MLP, 2 x 100 Tanh, whatever N; `config_base` uses instead the code's adaptive depth `int(max(0, log2(N) + max_card - 8))` + 1 hidden layers and relu), `config_debug` (2 instances x 2 restarts, 500 evaluations, CPU). `device: auto` uses `cuda:0` if available, else the CPU.
 
 Each run writes in `savedir = results/<job>/`:
 
@@ -120,7 +120,7 @@ parametres[seed]="0;1;2"                                   # ';' -> cartesian pr
 parametres[type_problem:dim:type_instance]="NK:256:4;QUBO:128:0"   # ':' -> coupled keys
 ```
 
-In `grids/`: `param_grid.sh` (default, small example), `param_grid_debug.sh` (pipeline test), and `param_grid_orders.sh`, `param_grid_core.sh` (29 variants x 2 problems x 3 seeds), `param_grid_full.sh` (132 variants x 2 x 3), `param_grid_fig2.sh` (132 variants on NK n=256 K=4, one seed: Fig. 2 of the paper, to run with `--config config_paper_standard`) generated by `python scripts/make_grid.py --stage <stage> --problems ... --seeds ... --param_grid <file>`, and `param_grid_distill.sh` (written by hand: order distillation with `distill_gamma` in 0 / 0.3 / 1 / 3 and diagnostics, 3 (surrogate, kl) pairs, (sigma,sigma), `adv=ties`, NK n=256 K=4: 12 jobs).
+In `grids/`: `param_grid.sh` (default, small example), `param_grid_debug.sh` (pipeline test), and `param_grid_orders.sh`, `param_grid_core.sh` (29 variants x 2 problems x 3 seeds), `param_grid_full.sh` (132 variants x 2 x 3), `param_grid_fig2.sh` (132 variants on NK n=256 K=4, one seed: Fig. 2 of the paper, to run with `--config config_paper_standard`) generated by `python scripts/make_grid.py --stage <stage> --problems ... --seeds ... --param_grid <file>`, and `param_grid_fig2_paper.sh` (written by hand: Fig. 2 with the paper architecture, `--config config_paper_standard`, `adv=ties`, exact KLs `full_*` only, `train_hidden` in true / false / input: 66 jobs), `param_grid_distill.sh` (written by hand: order distillation with `distill_gamma` in 0 / 0.3 / 1 / 3 and diagnostics, 3 (surrogate, kl) pairs, (sigma,sigma), `adv=ties`, NK n=256 K=4: 12 jobs).
 
 ```
 bash launcher.sh <nom_xps> [--local [--nb_parallel 4]] [--dev] [--gputype v100|a100|h100] [--cpu] [--hacienda]
