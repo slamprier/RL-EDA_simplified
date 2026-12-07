@@ -59,7 +59,7 @@ gen_order: sigma                 # sigma (random) | delta (fixed)
 train_order: sigma               # sigma (new random order per epoch) | delta (generation order)
 adv: old                         # old | ties | ties_pos
 surrogate: ratio_gen             # ratio_gen | ratio_train | log
-kl: full_cross                   # full_cross | full_gen | full_train | k1_cross | k1_gen | k1_train
+kl: full_cross                   # full_cross | full_gen | full_train | full_cross_rev | full_train_rev | k1_cross | k1_gen | k1_train
 
 # optional order distillation (see eda_strategies/RL_EDA.py): + distill_gamma * mean log pi_theta(x | sigma_T)
 # on fresh samples x ~ pi_old(.|sigma_G) of the old model (no evaluation of f); 0 = off

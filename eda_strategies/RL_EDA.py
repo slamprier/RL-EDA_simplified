@@ -24,6 +24,8 @@ import copy
 #   kl          : "full_cross" -> KL(pi_old(.|sigma_G ctx) || pi_theta(.|sigma_T ctx)), exact per variable (original code)
 #                 "full_gen"   -> KL(pi_old(.|sigma_G ctx) || pi_theta(.|sigma_G ctx)), exact per variable
 #                 "full_train" -> KL(pi_old(.|sigma_T ctx) || pi_theta(.|sigma_T ctx)), exact per variable
+#                 "full_cross_rev" -> KL(pi_theta(.|sigma_T ctx) || pi_old(.|sigma_G ctx)), exact per variable (reverse of full_cross)
+#                 "full_train_rev" -> KL(pi_theta(.|sigma_T ctx) || pi_old(.|sigma_T ctx)), exact per variable (reverse of full_train)
 #                 "k1_cross"   -> log pi_old(x_k|sigma_G ctx) - log pi_theta(x_k|sigma_T ctx)  (sequence-level KL, paper after correction)
 #                 "k1_gen"     -> log pi_old(x_k|sigma_G ctx) - log pi_theta(x_k|sigma_G ctx)
 #                 "k1_train"   -> log pi_old(x_k|sigma_T ctx) - log pi_theta(x_k|sigma_T ctx)
@@ -48,7 +50,7 @@ GEN_ORDERS = ("sigma", "delta")
 TRAIN_ORDERS = ("sigma", "delta")
 ADVANTAGES = ("old", "ties", "ties_pos")
 SURROGATES = ("ratio_gen", "ratio_train", "log")
-KLS = ("full_cross", "full_gen", "full_train", "k1_cross", "k1_gen", "k1_train")
+KLS = ("full_cross", "full_gen", "full_train", "full_cross_rev", "full_train_rev", "k1_cross", "k1_gen", "k1_train")
 
 
 class RL_EDA(Abstract_EDA):
@@ -285,7 +287,7 @@ class RL_EDA(Abstract_EDA):
             proba_action_init = init_distributions.gather(3, target.unsqueeze(3).long()).squeeze(3)
 
         ## Frozen copy of the old generator, used to evaluate pi_old in the training contexts (sigma_T ctx)
-        need_old_train = self.surrogate == "ratio_train" or self.kl in ("full_train", "k1_train")
+        need_old_train = self.surrogate == "ratio_train" or self.kl in ("full_train", "full_train_rev", "k1_train")
         need_new_gen = self.kl in ("full_gen", "k1_gen")
 
         if need_old_train:
@@ -360,6 +362,10 @@ class RL_EDA(Abstract_EDA):
                 d_kl = kl_divergence(Categorical(probs=init_distributions.data), Categorical(probs=new_gen_distributions)).mean()
             elif self.kl == "full_train":
                 d_kl = kl_divergence(Categorical(probs=old_train_distributions), Categorical(probs=probas_g)).mean()
+            elif self.kl == "full_cross_rev":
+                d_kl = kl_divergence(Categorical(probs=probas_g), Categorical(probs=init_distributions.data)).mean()
+            elif self.kl == "full_train_rev":
+                d_kl = kl_divergence(Categorical(probs=probas_g), Categorical(probs=old_train_distributions)).mean()
             elif self.kl == "k1_cross":
                 d_kl = (torch.log(proba_action_init.data) - torch.log(generated_probas_action)).mean()
             elif self.kl == "k1_gen":
