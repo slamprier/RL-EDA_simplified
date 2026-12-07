@@ -182,6 +182,19 @@ def test_model_diagnostics():
     print("model diagnostics: OK")
 
 
+def test_adaptive_beta():
+    # PPO-KL rule per run: tiny target -> beta doubled, huge target -> halved, clamped; fixed mode untouched
+    for kl in ("full_cross", "full_train"):
+        for target, expected in ((1e-9, 2.0), (1e3, 0.5)):
+            s = make_strategy(N=8, lambda_=6, kl=kl, beta_mode="adaptive", kl_target=target)
+            s.updateDistribution(s.sample_solutions(), torch.rand(3, 6).to(DEVICE))
+            assert np.allclose(s.current_beta(), expected), (kl, target, s.current_beta())
+    s = make_strategy(N=8, lambda_=6, kl="full_cross", beta_mode="adaptive", kl_target=1e-9, beta_max=1.5)
+    s.updateDistribution(s.sample_solutions(), torch.rand(3, 6).to(DEVICE))
+    assert np.allclose(s.current_beta(), 1.5)
+    print("adaptive beta: OK")
+
+
 def smoke_all_combinations(budget=100, nb_train=2):
     import tempfile
     N, K, D, lambda_ = 32, 2, 2, 10
@@ -209,4 +222,5 @@ if __name__ == "__main__":
     test_generation_training_consistency()
     test_ratio_train_is_one_at_start()
     test_model_diagnostics()
+    test_adaptive_beta()
     smoke_all_combinations()

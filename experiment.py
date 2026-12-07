@@ -21,6 +21,7 @@ DEFAULTS = dict(
     adv="old", surrogate="ratio_gen", kl="full_cross", train_hidden=True, mu=3, rho=0.1,
     instances_dir="instances", distill_gamma=0.0, distill_M=100, diagnostics=False,
     input_encoding="onehot", binary_output="softmax",
+    beta_mode="fixed", kl_target=0.01, beta_min=0.01, beta_max=1000.0,
 )
 
 # score direction of each problem (scores returned / logged in the natural scale of the problem)
@@ -84,7 +85,8 @@ def run_experiment(type_problem, dim, type_instance, name_file=None, logger=None
         gen_order=p["gen_order"], train_order=p["train_order"], adv=p["adv"], surrogate=p["surrogate"],
         kl=p["kl"], train_hidden=p["train_hidden"], share_params=p["share_params"],
         distill_gamma=p["distill_gamma"], distill_M=p["distill_M"], diagnostics=p["diagnostics"],
-        input_encoding=p["input_encoding"], binary_output=p["binary_output"])
+        input_encoding=p["input_encoding"], binary_output=p["binary_output"],
+        beta_mode=p["beta_mode"], kl_target=p["kl_target"], beta_min=p["beta_min"], beta_max=p["beta_max"])
 
     if type_problem == "QUBO":
         scores = get_Score_trajectoriesQUBO_cuda(strategy, N, p["nb_instances_test"], p["nb_restarts"], p["budget"],

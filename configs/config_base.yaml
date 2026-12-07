@@ -34,6 +34,12 @@ write_txt: false                 # also write the legacy txt file of main_rl_eda
 type_strategy: RL-EDA            # RL-EDA, UMDA, PBIL
 lambda_: 10                      # population size
 beta: 1.0                        # KL coefficient
+beta_mode: fixed                 # fixed: KL coefficient beta | adaptive: one coefficient per run, initialized at beta,
+                                 # doubled (halved) after an update whose KL (kl_cross for full_cross, kl_train for
+                                 # full_train) is above 1.5 kl_target (below kl_target / 1.5), clamped to [beta_min, beta_max]
+kl_target: 0.01                  # target KL per variable of beta_mode=adaptive (delta of the PPO-KL rule)
+beta_min: 0.01
+beta_max: 1000.0
 nb_train: 50                     # epochs E per generation
 learning_rate: 0.001
 epsilon: 0.001                   # probability threshold
@@ -65,7 +71,7 @@ kl: full_cross                   # full_cross | full_gen | full_train | full_cro
 # on fresh samples x ~ pi_old(.|sigma_G) of the old model (no evaluation of f); 0 = off
 distill_gamma: 0.0
 distill_M: 100                   # samples drawn per update (chunks of lambda_, one chunk per epoch, cycling)
-diagnostics: false               # log order_kl and ctx_tv in curve.csv (model samples only, no evaluation of f)
+diagnostics: false               # log the model diagnostics in curve.csv (DIAG_COLS of utils/result_logger.py, README)
 
 # ---------------- hydra: no outputs/ dir, no chdir, hydra log in savedir ----------------
 hydra:
