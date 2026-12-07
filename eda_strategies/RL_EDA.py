@@ -29,6 +29,8 @@ import copy
 #                 "k1_train"   -> log pi_old(x_k|sigma_T ctx) - log pi_theta(x_k|sigma_T ctx)
 #   train_hidden: True (default) train all the layers; False only the output layer (original code of this repository);
 #                 "input" the input and output layers, hidden layers frozen (paper code, GoudetOlivier/RL-EDA)
+#   input_encoding: "onehot" (default; unknown variable -> 0 inputs) or "paper" (binary only: 1 input x*mask*2-1, unknown -> -1)
+#   binary_output: "softmax" (default, 2 logits) or "sigmoid" (binary only, 1 logit, as the paper code)
 #   share_params: one network shared by all variables (default, code of this repository) or one network per variable (standard version of the paper)
 #   distill_gamma: weight gamma >= 0 of an optional order-distillation term (0 = off), added to the maximized objective:
 #                 gamma * mean_{m,k} log pi_theta(x^m_k | sigma_T^m ctx),  x^m ~ pi_old(.|sigma_G^m),
@@ -53,7 +55,8 @@ class RL_EDA(Abstract_EDA):
 
     def __init__(self, N,  lambda_,  beta,  device,  numberHiddenLayersG, nh,    nb_train, epsilon, learning_rate, dim_variables, activation,
                  gen_order="sigma", train_order="sigma", adv="old", surrogate="ratio_gen", kl="full_cross",
-                 train_hidden=True, share_params=True, distill_gamma=0.0, distill_M=100, diagnostics=False):
+                 train_hidden=True, share_params=True, distill_gamma=0.0, distill_M=100, diagnostics=False,
+                 input_encoding="onehot", binary_output="softmax"):
 
         Abstract_EDA.__init__(self, N, lambda_, device)
 
@@ -78,6 +81,8 @@ class RL_EDA(Abstract_EDA):
         self.kl = kl
         self.train_hidden = train_hidden
         self.share_params = share_params
+        self.input_encoding = input_encoding
+        self.binary_output = binary_output
         assert distill_gamma >= 0, distill_gamma
         self.distill_gamma = float(distill_gamma)
         self.distill_M = int(distill_M)
@@ -107,7 +112,7 @@ class RL_EDA(Abstract_EDA):
         self.orderGenerator = OrderGenerator(self.device,  nb_runs, self.lambda_, self.N).to(self.device)
 
         # Initializing value generator
-        self.generator = RL_EDA_generator((self.nb_runs, self.lambda_, self.N), self.nh,self.lambda_,numberHiddenLayersG=self.numberHiddenLayersG, device=self.device, cat_sizes= self.dim_variables, activation=self.activation, train_hidden=self.train_hidden, share_params=self.share_params).to(self.device)
+        self.generator = RL_EDA_generator((self.nb_runs, self.lambda_, self.N), self.nh,self.lambda_,numberHiddenLayersG=self.numberHiddenLayersG, device=self.device, cat_sizes= self.dim_variables, activation=self.activation, train_hidden=self.train_hidden, share_params=self.share_params, input_encoding=self.input_encoding, binary_output=self.binary_output).to(self.device)
 
         self.generator.reset_parameters()
 

@@ -100,6 +100,42 @@ def test_generation_training_consistency():
         print("generation/training consistency (share_params=%s, %d parameter tensors): OK" % (share, n))
 
 
+def test_binary_encodings():
+    """Binary variables with the paper's input encoding (1 input x*mask*2-1, unknown -> -1) and / or sigmoid output:
+    probabilities sum to 1, generation and training paths agree, input sizes are n (paper) or 2n (onehot)."""
+    for enc, out, share in itertools.product(("onehot", "paper"), ("softmax", "sigmoid"), (True, False)):
+        torch.manual_seed(0)
+        s = RL_EDA(8, 6, 1.0, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "Tanh", share_params=share,
+                   train_hidden="input", input_encoding=enc, binary_output=out)
+        s.reset_learned_parameters(3)
+        w_in = s.generator.list_input_layer[0].weight
+        assert w_in.shape[-2] == (8 if enc == "paper" else 16), (enc, w_in.shape)
+        assert s.generator.output_layer.weight.shape[-1] == ((1 if out == "sigmoid" else 2) * (8 if share else 1)), \
+            (out, share, s.generator.output_layer.weight.shape)
+        with torch.no_grad():
+            pop = torch.zeros((3, 6, 8))
+            order, dag = s.orderGenerator.get_order()
+            mask = dag.long()
+            gen_probas = torch.zeros((3, 6, 8, 2))
+            for i in range(8):
+                v = order[:, :, i]
+                dag_input = mask.gather(3, v.unsqueeze(2).unsqueeze(3).repeat(1, 1, 8, 1))
+                p = s.generator(pop, dag_input.squeeze(), v)
+                gen_probas.scatter_(2, v.unsqueeze(2).unsqueeze(3).repeat(1, 1, 1, 2), p.unsqueeze(2))
+                x = torch.distributions.Categorical(p).sample().float()
+                pop.scatter_(2, v.unsqueeze(2), x.unsqueeze(2))
+            train_probas = s.generator(pop, mask)
+        assert torch.allclose(train_probas.sum(-1), torch.ones(1)), (enc, out)
+        assert torch.allclose(gen_probas, train_probas, atol=1e-5), (enc, out, share)
+        if enc == "paper":   # an unknown variable is encoded like a known 0
+            m = torch.zeros((3, 6, 8, 8), dtype=torch.long)
+            with torch.no_grad():
+                a = s.generator(torch.zeros((3, 6, 8)), m)           # empty contexts
+                b = s.generator(torch.zeros((3, 6, 8)), m + 1 - torch.eye(8, dtype=torch.long))   # all others known = 0
+            assert torch.allclose(a, b), "paper encoding: unknown must equal known 0"
+    print("binary encodings (onehot / paper) x outputs (softmax / sigmoid) x share_params: OK")
+
+
 def test_ratio_train_is_one_at_start():
     """With the same-context ratio, ratios and KLs computed in the training context are 1 / 0 before the first step."""
     torch.manual_seed(0)
@@ -141,6 +177,7 @@ if __name__ == "__main__":
     test_advantages()
     test_identity_order()
     test_train_hidden()
+    test_binary_encodings()
     test_generation_training_consistency()
     test_ratio_train_is_one_at_start()
     smoke_all_combinations()

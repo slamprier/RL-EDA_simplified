@@ -169,8 +169,16 @@ class RL_EDA_generator(torch.nn.Module):
 
 
     def __init__(self, data_shape, nh, size_pop,  numberHiddenLayersG=1,
-                 device="cuda:0", cat_sizes=None, activation="Tanh", train_hidden=True, share_params=True):
+                 device="cuda:0", cat_sizes=None, activation="Tanh", train_hidden=True, share_params=True,
+                 input_encoding="onehot", binary_output="softmax"):
         """Init the model.
+
+        input_encoding (binary variables only; categorical variables always use the one-hot encoding):
+            "onehot": 2 inputs per variable, one_hot(x) * 2 - 1 for a known variable, (0, 0) for an unknown one;
+            "paper": 1 input per variable, x * mask * 2 - 1, i.e. +1 / -1 for a known x = 1 / 0 and -1 for an unknown
+                     variable (code of the paper, GoudetOlivier/RL-EDA, binary problems).
+        binary_output (binary variables only): "softmax" (2 logits per variable) or "sigmoid" (1 logit z,
+            P(x=1) = sigmoid(z), code of the paper).
 
         share_params: if True, a single network whose input and hidden layers are shared by all variables, with one
         output head per variable (code of this repository, close to the share-params variant of the paper); if False,
@@ -203,15 +211,22 @@ class RL_EDA_generator(torch.nn.Module):
         self.sizes = cat_sizes
 
         self.max_cat_size = max(cat_sizes)
-        size_data_input = self.max_cat_size * self.nb_vars
-        output_dim = self.max_cat_size
+        if input_encoding not in ("onehot", "paper"):
+            raise ValueError("input_encoding must be onehot or paper, not %r" % input_encoding)
+        if binary_output not in ("softmax", "sigmoid"):
+            raise ValueError("binary_output must be softmax or sigmoid, not %r" % binary_output)
+        binary = self.max_cat_size == 2
+        self.paper_input = binary and input_encoding == "paper"
+        self.n_out = 1 if (binary and binary_output == "sigmoid") else self.max_cat_size   # logits per variable
+        size_data_input = (1 if self.paper_input else self.max_cat_size) * self.nb_vars
+        output_dim = self.n_out
 
         self.device = device
 
         output_dim = output_dim * nb_vars
         index_variables = torch.arange(nb_vars).to(device)
 
-        self.tensor_index_variables = index_variables.unsqueeze(0).unsqueeze(0).unsqueeze(3).unsqueeze(4).repeat([data_shape[0],size_pop,1,1,self.max_cat_size])
+        self.tensor_index_variables = index_variables.unsqueeze(0).unsqueeze(0).unsqueeze(3).unsqueeze(4).repeat([data_shape[0],size_pop,1,1,self.n_out])
 
 
         # Input and hidden layers: trained only if registered in a ModuleList
@@ -236,7 +251,7 @@ class RL_EDA_generator(torch.nn.Module):
                 self.list_hidden_layer.append(LinearPerVariable(data_shape[0], nb_vars, nh, nh))
 
             # The output layer is always trained
-            self.output_layer = LinearPerVariable(data_shape[0], nb_vars, nh, self.max_cat_size)
+            self.output_layer = LinearPerVariable(data_shape[0], nb_vars, nh, self.n_out)
 
 
 
@@ -244,9 +259,12 @@ class RL_EDA_generator(torch.nn.Module):
 
         if (order_variables is not None):
 
-            data_input_tmp = torch.nn.functional.one_hot(data.long(), self.max_cat_size).float() * 2 -1
-            data_input = data_input_tmp * mask_input.unsqueeze(3)
-            data_input = data_input.view(data_input.size()[0], data_input.size()[1], -1)
+            if self.paper_input:
+                data_input = data * mask_input * 2 - 1
+            else:
+                data_input_tmp = torch.nn.functional.one_hot(data.long(), self.max_cat_size).float() * 2 -1
+                data_input = data_input_tmp * mask_input.unsqueeze(3)
+                data_input = data_input.view(data_input.size()[0], data_input.size()[1], -1)
 
             out = self.list_input_layer[0](data_input, order_variables)
             out = self.activation(out)
@@ -258,21 +276,20 @@ class RL_EDA_generator(torch.nn.Module):
             output = self.output_layer(out, order_variables)
 
             if self.share_params:
-                output = output.view(self.batch_size,self.size_pop,self.nb_vars,  self.max_cat_size)
-                output = torch.gather(output, 2, order_variables.unsqueeze(2).unsqueeze(3).repeat([1,1,1,self.max_cat_size])).squeeze(2)
+                output = output.view(self.batch_size,self.size_pop,self.nb_vars,  self.n_out)
+                output = torch.gather(output, 2, order_variables.unsqueeze(2).unsqueeze(3).repeat([1,1,1,self.n_out])).squeeze(2)
 
         else:
 
             data = data.unsqueeze(2).repeat(1, 1, self.nb_vars, 1)
 
             
-            data_input_tmp = torch.nn.functional.one_hot(data.long(), self.max_cat_size).float() * 2 -1
-            
-
-            data_input = data_input_tmp * torch.transpose(mask_input, 2,3).unsqueeze(4)
-            
-            
-            data_input = data_input.view(data_input.size()[0], data_input.size()[1], data_input.size()[2], -1)
+            if self.paper_input:
+                data_input = data * torch.transpose(mask_input, 2, 3) * 2 - 1
+            else:
+                data_input_tmp = torch.nn.functional.one_hot(data.long(), self.max_cat_size).float() * 2 -1
+                data_input = data_input_tmp * torch.transpose(mask_input, 2,3).unsqueeze(4)
+                data_input = data_input.view(data_input.size()[0], data_input.size()[1], data_input.size()[2], -1)
 
             out = self.list_input_layer[0](data_input)
             out = self.activation(out)
@@ -284,10 +301,14 @@ class RL_EDA_generator(torch.nn.Module):
             output = self.output_layer(out)
 
             if self.share_params:
-                output = output.view(self.batch_size, self.size_pop, self.nb_vars, self.nb_vars, self.max_cat_size)
+                output = output.view(self.batch_size, self.size_pop, self.nb_vars, self.nb_vars, self.n_out)
                 output = torch.gather(output, 3, self.tensor_index_variables).squeeze(3)
 
-        output = torch.softmax(output ,  -1)
+        if self.n_out == 1:   # binary_output="sigmoid": (P(x=0), P(x=1)) = (1 - sigmoid(z), sigmoid(z))
+            p1 = torch.sigmoid(output)
+            output = torch.cat([1 - p1, p1], -1)
+        else:
+            output = torch.softmax(output ,  -1)
 
         return output
 

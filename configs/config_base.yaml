@@ -50,6 +50,10 @@ numberHiddenLayersG: -1
 nh: null
 activation: null
 
+# binary variables only (categorical ones always use one-hot inputs and a softmax)
+input_encoding: onehot           # onehot: 2 inputs per variable, unknown -> (0, 0) | paper: 1 input x*mask*2-1, unknown -> -1 (paper code)
+binary_output: softmax           # softmax: 2 logits | sigmoid: 1 logit, P(x=1) = sigmoid(z) (paper code)
+
 # variants (defaults = original code)
 gen_order: sigma                 # sigma (random) | delta (fixed)
 train_order: sigma               # sigma (new random order per epoch) | delta (generation order)

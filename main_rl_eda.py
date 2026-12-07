@@ -51,6 +51,8 @@ if __name__ == '__main__':
     parser.add_argument('--adv', type=str, default="old", choices=["old", "ties", "ties_pos"], help='advantages: old (arbitrary tie-break), ties (tie-averaged), ties_pos (positive part of U, tie-averaged)')
     parser.add_argument('--surrogate', type=str, default="ratio_gen", choices=["ratio_gen", "ratio_train", "log"], help='surrogate: ratio with old policy in generation context, ratio with old policy in training context, or log-likelihood (IGO-ML)')
     parser.add_argument('--kl', type=str, default="full_cross", choices=["full_cross", "full_gen", "full_train", "k1_cross", "k1_gen", "k1_train"], help='KL regularization variant')
+    parser.add_argument('--input_encoding', type=str, default="onehot", choices=["onehot", "paper"], help='binary variables: onehot (2 inputs, unknown -> 0) or paper (1 input x*mask*2-1, unknown -> -1, paper code)')
+    parser.add_argument('--binary_output', type=str, default="softmax", choices=["softmax", "sigmoid"], help='binary variables: softmax over 2 logits or sigmoid of 1 logit (paper code)')
     parser.add_argument('--train_hidden', type=str, default="true", choices=["true", "false", "input"], help='true: train all the layers of the generator; false: only the output layer (original code of this repository); input: input and output layers, hidden layers frozen (paper code)')
     parser.add_argument('--tag', type=str, default="", help='optional tag added to the result file name')
     parser.add_argument('--instances_dir', type=str, default="instances", help='directory containing the QUBO, nk and nk3 instance folders')

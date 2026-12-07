@@ -1,0 +1,11 @@
+# Closest to the paper's code (GoudetOlivier/RL-EDA, defaults) for binary problems: one network per variable,
+# input -> 20 -> 20 -> output in Tanh, only the input and output layers trained (the 20 -> 20 layer stays random),
+# 1 input per variable x*mask*2-1 (an unknown variable is encoded -1, like a known 0) and a sigmoid output.
+# Remaining differences: adv (the paper code is adv=old), fan-in init identical, random number streams differ.
+defaults:
+  - config_paper_standard
+  - _self_
+
+train_hidden: input
+input_encoding: paper
+binary_output: sigmoid
