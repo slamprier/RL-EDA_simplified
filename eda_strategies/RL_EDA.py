@@ -310,7 +310,8 @@ class RL_EDA(Abstract_EDA):
                 _, fresh_mask = self.orderGenerator.get_order()
             with torch.no_grad():
                 idx_t = target.unsqueeze(3).long()
-                old_fresh = torch.log(self.clip_probas(self.generator(input_pop.data, fresh_mask)).gather(3, idx_t).squeeze(3))
+                old_fresh_dist = self.clip_probas(self.generator(input_pop.data, fresh_mask))
+                old_fresh = torch.log(old_fresh_dist.gather(3, idx_t).squeeze(3))
                 old_gen = torch.log(proba_action_init.data)
 
         pbar = range(self.nb_train)
@@ -392,11 +393,14 @@ class RL_EDA(Abstract_EDA):
             optimizer.step()
 
         ## Diagnostics of this update: mean change of log pi(x_k|ctx) over the variables, for the elites (best half of
-        ## the population) and the rest, in the generation contexts (dLL_gen_*) and in the new random order (dLL_fresh_*)
+        ## the population) and the rest, in the generation contexts (dLL_gen_*) and in the new random order (dLL_fresh_*),
+        ## and the 4 KLs (kl_cross, kl_train and their reverses) between the old and the updated model
         if diag_update:
             with torch.no_grad():
-                new_gen = torch.log(self.clip_probas(self.generator(input_pop.data, sorted_mask_gen)).gather(3, idx_t).squeeze(3))
-                new_fresh = torch.log(self.clip_probas(self.generator(input_pop.data, fresh_mask)).gather(3, idx_t).squeeze(3))
+                new_gen = torch.log(new_gen_dist.gather(3, idx_t).squeeze(3))
+                new_gen_dist = self.clip_probas(self.generator(input_pop.data, sorted_mask_gen))
+                new_fresh_dist = self.clip_probas(self.generator(input_pop.data, fresh_mask))
+                new_fresh = torch.log(new_fresh_dist.gather(3, idx_t).squeeze(3))
                 d_gen, d_fresh = new_gen - old_gen, new_fresh - old_fresh
                 h = self.lambda_ // 2     # population sorted by increasing score: elites = last half
                 self.last_update_diag = {
@@ -404,4 +408,11 @@ class RL_EDA(Abstract_EDA):
                     "dLL_gen_rest": d_gen[:, :h].mean((1, 2)).cpu().numpy(),
                     "dLL_fresh_elite": d_fresh[:, h:].mean((1, 2)).cpu().numpy(),
                     "dLL_fresh_rest": d_fresh[:, :h].mean((1, 2)).cpu().numpy()}
+                ## The 4 KLs of the loss between the old model and the updated one (mean per variable, as in the loss), with
+                ## a training context sigma_T = the new random order (train_order=sigma) or the generation order (delta)
+                old_t, new_t = (old_fresh_dist, new_fresh_dist) if self.train_order == "sigma" else (init_distributions, new_gen_dist)
+                Pg, Pt, Qt = Categorical(probs=init_distributions), Categorical(probs=old_t), Categorical(probs=new_t)
+                for k, v in (("kl_cross", kl_divergence(Pg, Qt)), ("kl_train", kl_divergence(Pt, Qt)),
+                             ("kl_cross_rev", kl_divergence(Qt, Pg)), ("kl_train_rev", kl_divergence(Qt, Pt))):
+                    self.last_update_diag[k] = v.mean((1, 2)).cpu().numpy()
             self.log_update = False

@@ -29,7 +29,8 @@ import yaml
 STAT_COLS = ["mean", "std", "median", "min", "max", "q10", "q25", "q75", "q90"]
 # model diagnostics (diagnostics=true, see RL_EDA.order_diagnostics and updateDistribution), empty otherwise
 DIAG_COLS = ["order_kl", "ctx_tv", "H_cond", "H_marg", "TC", "ctx_use", "frac_decided", "ll_best",
-             "dLL_gen_elite", "dLL_gen_rest", "dLL_fresh_elite", "dLL_fresh_rest"] + ["H_pos%d" % b for b in range(8)]
+             "dLL_gen_elite", "dLL_gen_rest", "dLL_fresh_elite", "dLL_fresh_rest",
+             "kl_cross", "kl_train", "kl_cross_rev", "kl_train_rev"] + ["H_pos%d" % b for b in range(8)]
 
 
 def _stats(x):
