@@ -397,8 +397,8 @@ class RL_EDA(Abstract_EDA):
         ## and the 4 KLs (kl_cross, kl_train and their reverses) between the old and the updated model
         if diag_update:
             with torch.no_grad():
-                new_gen = torch.log(new_gen_dist.gather(3, idx_t).squeeze(3))
                 new_gen_dist = self.clip_probas(self.generator(input_pop.data, sorted_mask_gen))
+                new_gen = torch.log(new_gen_dist.gather(3, idx_t).squeeze(3))
                 new_fresh_dist = self.clip_probas(self.generator(input_pop.data, fresh_mask))
                 new_fresh = torch.log(new_fresh_dist.gather(3, idx_t).squeeze(3))
                 d_gen, d_fresh = new_gen - old_gen, new_fresh - old_fresh
