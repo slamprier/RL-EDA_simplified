@@ -154,6 +154,34 @@ def test_ratio_train_is_one_at_start():
     print("same-context ratio = 1 at start: OK  (cross-context ratio range: %.3f - %.3f)" % (r_cross.min(), r_cross.max()))
 
 
+def test_model_diagnostics():
+    # all keys present, finite; for a model that ignores its inputs (zero input weights), the variables are
+    # independent: TC ~ 0 (up to the sampling noise of the marginals), ctx_use = 0, order_kl = 0
+    import math
+    from utils.result_logger import DIAG_COLS
+    for share in (True, False):
+        s = RL_EDA(8, 6, 1.0, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "Tanh", share_params=share, diagnostics=True)
+        s.reset_learned_parameters(3)
+        best = torch.randint(0, 2, (3, 8)).float().to(DEVICE)
+        d = s.order_diagnostics(best=best)
+        sc = torch.rand(3, 6).to(DEVICE)
+        sol = s.sample_solutions()
+        s.log_update = True
+        s.updateDistribution(sol, sc)
+        d.update(s.last_update_diag)
+        assert set(DIAG_COLS) == set(d), set(DIAG_COLS) ^ set(d)
+        for k, v in d.items():
+            assert v.shape == (3,) and np.all(np.isfinite(v)), (k, v)
+        assert np.all(d["H_cond"] <= math.log(2) + 1e-6) and np.all(d["TC"] > -1e-3)
+        with torch.no_grad():
+            for lay in s.generator.list_input_layer:
+                lay.weight.zero_()
+        d = s.order_diagnostics()
+        assert np.allclose(d["ctx_use"], 0, atol=1e-5) and np.allclose(d["order_kl"], 0, atol=1e-4), d
+        assert np.all(np.abs(d["TC"]) < 0.02), d["TC"]
+    print("model diagnostics: OK")
+
+
 def smoke_all_combinations(budget=100, nb_train=2):
     import tempfile
     N, K, D, lambda_ = 32, 2, 2, 10
@@ -180,4 +208,5 @@ if __name__ == "__main__":
     test_binary_encodings()
     test_generation_training_consistency()
     test_ratio_train_is_one_at_start()
+    test_model_diagnostics()
     smoke_all_combinations()

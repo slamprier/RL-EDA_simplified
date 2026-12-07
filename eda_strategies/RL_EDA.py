@@ -180,13 +180,23 @@ class RL_EDA(Abstract_EDA):
 
         return new_pop.data
 
-    ## Diagnostics of the current model (no gradient, random state restored so that the run is not perturbed).
-    ## x ~ pi_theta(.|sigma_1) (lambda samples per run), sigma_2 another random order:
-    ##   order_kl[r] = mean over the samples of sum_k [log pi_theta(x_k|sigma_1 ctx) - log pi_theta(x_k|sigma_2 ctx)]
-    ##               = k1 estimate (nats per sequence) of KL(pi_theta(.|sigma_1) || pi_theta(.|sigma_2)), 0 for an order-invariant model
-    ##   ctx_tv[r]   = mean over samples and variables of the total variation between pi_theta(.|sigma_1 ctx) and
-    ##                 pi_theta(.|sigma_2 ctx), 0 for a model with independent variables
-    def order_diagnostics(self):
+    ## Diagnostics of the current model (no gradient, random state restored so that the run is not perturbed), per run.
+    ## Order (in)consistency, x ~ pi_theta(.|sigma_1) (lambda samples per run), sigma_2 another random order:
+    ##   order_kl     = mean over the samples of sum_k [log pi_theta(x_k|sigma_1 ctx) - log pi_theta(x_k|sigma_2 ctx)]
+    ##                = k1 estimate (nats per sequence) of KL(pi_theta(.|sigma_1) || pi_theta(.|sigma_2)), 0 for an order-invariant model
+    ##   ctx_tv       = mean over samples and variables of the total variation between pi_theta(.|sigma_1 ctx) and
+    ##                  pi_theta(.|sigma_2 ctx), 0 for a model with independent variables
+    ## Structure of the generation distribution (n_chunks x lambda samples per run, drawn with the generation orders of
+    ## the variant: random for gen_order=sigma, identity for gen_order=delta), in nats per variable:
+    ##   H_cond       = mean conditional entropy of pi_theta(.|gen ctx) = H(X | sigma_G) / N (chain rule, exact in expectation)
+    ##   H_marg       = mean entropy of the marginals m_j = E[pi_theta(.|gen ctx of j)] (Rao-Blackwellized estimate)
+    ##   TC           = H_marg - H_cond >= 0: total correlation of the generated solutions (+ I(X; sigma_G) for random
+    ##                  orders) per variable: 0 for independent variables, 0 for a deterministic model
+    ##   ctx_use      = mean KL(pi_theta(.|gen ctx) || pi_theta(.|empty ctx)): how much the conditionals use the context
+    ##   frac_decided = fraction of the variables whose marginal puts more than 0.99 on one value
+    ##   H_pos<b>     = mean conditional entropy of the variables of ranks [b N/8, (b+1) N/8) in the generation order
+    ##   ll_best      = mean over the variables of log pi_theta(x_best_k | gen ctx), x_best = best solution found so far
+    def order_diagnostics(self, best=None, n_chunks=10):
 
         devices = [torch.device(self.device)] if torch.device(self.device).type == "cuda" else []
         with torch.random.fork_rng(devices=devices), torch.no_grad():
@@ -198,9 +208,35 @@ class RL_EDA(Abstract_EDA):
             idx = x.unsqueeze(3).long()
             lp1 = torch.log(p1.gather(3, idx).squeeze(3))
             lp2 = torch.log(p2.gather(3, idx).squeeze(3))
-            order_kl = (lp1 - lp2).sum(2).mean(1)
-            ctx_tv = 0.5 * (p1 - p2).abs().sum(3).mean((1, 2))
-        return {"order_kl": order_kl.cpu().numpy(), "ctx_tv": ctx_tv.cpu().numpy()}
+            out = {"order_kl": (lp1 - lp2).sum(2).mean(1), "ctx_tv": 0.5 * (p1 - p2).abs().sum(3).mean((1, 2))}
+
+            H_cond, ctx_use, m_sum, H_rank = 0., 0., 0., 0.
+            for _ in range(n_chunks):
+                order, mask = self.get_generation_order()
+                x = self.sample_with_order(order, mask)
+                p = self.clip_probas(self.generator(x, mask))
+                p0 = self.clip_probas(self.generator(x, torch.zeros_like(mask)))
+                H = -(p * torch.log(p)).sum(3)                                    # runs x lambda x N
+                H_cond = H_cond + H.mean((1, 2))
+                ctx_use = ctx_use + (p * (torch.log(p) - torch.log(p0))).sum(3).mean((1, 2))
+                m_sum = m_sum + p.sum(1)                                          # runs x N x C
+                H_rank = H_rank + H.gather(2, order.long()).mean(1)               # runs x N, by rank in the generation order
+            m = (m_sum / (n_chunks * self.lambda_)).clamp_min(1e-12)
+            out["H_cond"] = H_cond / n_chunks
+            out["H_marg"] = -(m * torch.log(m)).sum(2).mean(1)
+            out["TC"] = out["H_marg"] - out["H_cond"]
+            out["ctx_use"] = ctx_use / n_chunks
+            out["frac_decided"] = (m.max(2).values > 0.99).float().mean(1)
+            for b, chunk in enumerate(torch.tensor_split(H_rank / n_chunks, 8, dim=1)):
+                out["H_pos%d" % b] = chunk.mean(1)
+
+            if best is not None:
+                order, mask = self.get_generation_order()
+                xb = best.reshape(self.nb_runs, 1, self.N).expand(-1, self.lambda_, -1).float()
+                pb = self.clip_probas(self.generator(xb, mask))
+                out["ll_best"] = torch.log(pb.gather(3, xb.unsqueeze(3).long()).squeeze(3)).mean((1, 2))
+
+        return {k: v.cpu().numpy() for k, v in out.items()}
 
     ## Advantages of the individuals, given their scores sorted in increasing order (shape: nb_runs x lambda)
     def compute_advantages(self, sorted_scores):
@@ -262,6 +298,18 @@ class RL_EDA(Abstract_EDA):
         if self.distill_gamma > 0:
             n_chunks = max(1, -(-self.distill_M // self.lambda_))
             distill_pool = [self.sample_with_order(*self.orderGenerator.get_order()) for _ in range(n_chunks)]
+
+        ## Diagnostics of this update (only when requested by the environment at a log point): change of the
+        ## log-likelihood of the population, in the generation contexts and in a new random order never used in training
+        diag_update = self.diagnostics and getattr(self, "log_update", False)
+        if diag_update:
+            devices = [torch.device(self.device)] if torch.device(self.device).type == "cuda" else []
+            with torch.random.fork_rng(devices=devices):
+                _, fresh_mask = self.orderGenerator.get_order()
+            with torch.no_grad():
+                idx_t = target.unsqueeze(3).long()
+                old_fresh = torch.log(self.clip_probas(self.generator(input_pop.data, fresh_mask)).gather(3, idx_t).squeeze(3))
+                old_gen = torch.log(proba_action_init.data)
 
         pbar = range(self.nb_train)
 
@@ -336,3 +384,18 @@ class RL_EDA(Abstract_EDA):
 
             ## Updating generator parameters
             optimizer.step()
+
+        ## Diagnostics of this update: mean change of log pi(x_k|ctx) over the variables, for the elites (best half of
+        ## the population) and the rest, in the generation contexts (dLL_gen_*) and in the new random order (dLL_fresh_*)
+        if diag_update:
+            with torch.no_grad():
+                new_gen = torch.log(self.clip_probas(self.generator(input_pop.data, sorted_mask_gen)).gather(3, idx_t).squeeze(3))
+                new_fresh = torch.log(self.clip_probas(self.generator(input_pop.data, fresh_mask)).gather(3, idx_t).squeeze(3))
+                d_gen, d_fresh = new_gen - old_gen, new_fresh - old_fresh
+                h = self.lambda_ // 2     # population sorted by increasing score: elites = last half
+                self.last_update_diag = {
+                    "dLL_gen_elite": d_gen[:, h:].mean((1, 2)).cpu().numpy(),
+                    "dLL_gen_rest": d_gen[:, :h].mean((1, 2)).cpu().numpy(),
+                    "dLL_fresh_elite": d_fresh[:, h:].mean((1, 2)).cpu().numpy(),
+                    "dLL_fresh_rest": d_fresh[:, :h].mean((1, 2)).cpu().numpy()}
+            self.log_update = False

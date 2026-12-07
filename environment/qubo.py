@@ -79,9 +79,15 @@ def get_Score_trajectoriesQUBO_cuda(strategy, N, nb_instances, nb_restarts, budg
         if(logger is not None and (((epoch + 1)*size_pop) % log_every == 0 or epoch == nb_iterations - 1)):
             dist = (tensor_solution.squeeze(3) != bestGlobalSolution.unsqueeze(1)).sum(2).float().cpu().numpy()
             # optional diagnostics of the model (order inconsistency, context dependence), per run
-            diag = strategy.order_diagnostics() if getattr(strategy, "diagnostics", False) else None
+            diag = None
+            if getattr(strategy, "diagnostics", False):
+                diag = strategy.order_diagnostics(best=bestGlobalSolution)
+                strategy.log_update = True      # also measure the effect of the coming update (dLL_*)
 
         strategy.updateDistribution( tensor_solution, tensor_score)
+        if getattr(strategy, "last_update_diag", None) is not None:
+            diag.update(strategy.last_update_diag)
+            strategy.last_update_diag = None
 
         if(verbose):
            pbar.set_postfix(bestScore=torch.mean(bestScore).item(),
