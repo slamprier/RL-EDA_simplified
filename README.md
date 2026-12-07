@@ -27,7 +27,7 @@ Notation: $`\sigma_G`$ (resp. $`\sigma_T`$) is the generation (resp. training) o
 | `--train_order` | `sigma` (default), `delta` | new random order per individual at each training epoch, or the generation order |
 | `--adv` | `old` (default), `ties`, `ties_pos` | utilities $`U`$ linearly spaced in $`[-1,1]`$ over the sorted population, ties broken arbitrarily; same utility averaged over tied individuals; positive part $`\max(U,0)`$ averaged over ties |
 | `--surrogate` | `ratio_gen` (default), `ratio_train`, `log` | term weighted by $`A_i`$, for each variable $`k`$: $`\pi_\theta(x_k \mid c^T_k) / \pi_{\text{old}}(x_k \mid c^G_k)`$; $`\pi_\theta(x_k \mid c^T_k) / \pi_{\text{old}}(x_k \mid c^T_k)`$; $`\log \pi_\theta(x_k \mid c^T_k)`$ (IGO-ML) |
-| `--kl` | `full_cross` (default), `full_gen`, `full_train`, `k1_cross`, `k1_gen`, `k1_train` | `full_*`: exact per-variable divergence $`\mathrm{KL}\big(\pi_{\text{old}}(\cdot \mid c^a_k) \,\Vert\, \pi_\theta(\cdot \mid c^b_k)\big)`$; `k1_*`: sampled log-ratio $`\log \pi_{\text{old}}(x_k \mid c^a_k) - \log \pi_\theta(x_k \mid c^b_k)`$. The suffix gives $`(a,b)`$: `cross` = $`(G,T)`$, `gen` = $`(G,G)`$, `train` = $`(T,T)`$. `k1_cross` is the sequence-level KL of the corrected paper |
+| `--kl` | `full_cross` (default), `full_gen`, `full_train`, `full_cross_rev`, `full_train_rev`, `k1_cross`, `k1_gen`, `k1_train` | `full_*`: exact per-variable divergence $`\mathrm{KL}\big(\pi_{\text{old}}(\cdot \mid c^a_k) \,\Vert\, \pi_\theta(\cdot \mid c^b_k)\big)`$; `k1_*`: sampled log-ratio $`\log \pi_{\text{old}}(x_k \mid c^a_k) - \log \pi_\theta(x_k \mid c^b_k)`$. The suffix gives $`(a,b)`$: `cross` = $`(G,T)`$, `gen` = $`(G,G)`$, `train` = $`(T,T)`$. `full_cross_rev` / `full_train_rev`: reverse divergences $`\mathrm{KL}\big(\pi_\theta(\cdot \mid c^T_k) \,\Vert\, \pi_{\text{old}}(\cdot \mid c^a_k)\big)`$ with $`a = G`$ / $`a = T`$. `k1_cross` is the sequence-level KL of the corrected paper |
 | `--train_hidden` | `true` (default), `false`, `input` | train all the layers of the generator; only its output layer (original code of this repository); the input and output layers, the hidden `nh`→`nh` layers staying at their random initialization (paper's code, GoudetOlivier/RL-EDA) |
 | `--input_encoding` | `onehot` (default), `paper` | binary variables: 2 inputs per variable, `one_hot(x)*2-1` for a known variable and `(0, 0)` for an unknown one; or 1 input `x*mask*2-1`, i.e. an unknown variable is encoded `-1`, like a known `x = 0` (paper's code) |
 | `--binary_output` | `softmax` (default), `sigmoid` | binary variables: softmax over 2 logits, or one logit $`z`$ with $`P(x=1) = \sigma(z)`$ (paper's code) |
@@ -69,12 +69,34 @@ In expectation over the samples and the orders, the term is maximal when, for ev
 
 Cost per update: generating the pool ($`B`$ times the generation of the population, i.e. $`B \times n`$ sequential steps) and one more forward/backward pass per epoch. On a V100 with NK $`n = 256`$ (`config_base`), a run takes about twice as long with $`\gamma > 0`$ and $`M = 100`$.
 
-**Diagnostics** (`diagnostics: true`, hydra `main.py` only). Two extra columns in `curve.csv`, computed at each log point on $`\lambda`$ sequences $`x \sim \pi_\theta(\cdot \mid \sigma_1)`$ per run and averaged over the runs, with $`\sigma_1, \sigma_2`$ two independent random orders and $`c^1_k, c^2_k`$ the contexts of $`x_k`$ in these orders. The random generator state is saved and restored, so the runs are unchanged (same scores with or without diagnostics).
+**Diagnostics** (`diagnostics: true`, hydra `main.py` only). Extra columns in `curve.csv` (list `DIAG_COLS` of `utils/result_logger.py`), computed at each log point (every `log_every` evaluations, i.e. every `log_every / lambda_` generations) and averaged over the runs. The random generator state is saved and restored, so the runs are unchanged (same scores with or without diagnostics). Cost: about $`11 \times n`$ extra sequential generation steps per log point.
+
+*Order (in)consistency*, on $`\lambda`$ sequences $`x \sim \pi_\theta(\cdot \mid \sigma_1)`$ per run, with $`\sigma_1, \sigma_2`$ two independent random orders and $`c^1_k, c^2_k`$ the contexts of $`x_k`$ in these orders:
 
 | Column | Definition | 0 for |
 |---|---|---|
 | `order_kl` | k1 estimate of $`\mathrm{KL}\big(\pi_\theta(\cdot \mid \sigma_1) \,\Vert\, \pi_\theta(\cdot \mid \sigma_2)\big)`$, i.e. the mean of $`\sum_k \big[\log \pi_\theta(x_k \mid c^1_k) - \log \pi_\theta(x_k \mid c^2_k)\big]`$, in nats per sequence | an order-invariant model |
 | `ctx_tv` | total variation $`\frac{1}{2}\sum_v \big\lvert \pi_\theta(v \mid c^1_k) - \pi_\theta(v \mid c^2_k) \big\rvert`$, averaged over the variables $`k`$ and the samples | a model with independent variables |
+
+*Structure of the generation distribution*, on $`10 \lambda`$ sequences per run generated with the generation orders of the variant (random for `gen_order=sigma`, identity for `delta`), $`c^G_k`$ = context of $`x_k`$ in its generation order, in nats per variable:
+
+| Column | Definition |
+|---|---|
+| `H_cond` | mean conditional entropy $`H\big(\pi_\theta(\cdot \mid c^G_k)\big)`$ $`= H(X \mid \sigma_G) / n`$ (chain rule) |
+| `H_marg` | mean entropy of the marginals $`m_k = \mathbb{E}\big[\pi_\theta(\cdot \mid c^G_k)\big]`$ (Rao-Blackwellized estimate) |
+| `TC` | `H_marg - H_cond` $`\geq 0`$: total correlation of the generated solutions per variable (plus $`I(X; \sigma_G)/n`$ for random orders); 0 for independent variables and for a deterministic model, so it is expected to rise while dependencies are learned and to fall when the model concentrates |
+| `ctx_use` | mean $`\mathrm{KL}\big(\pi_\theta(\cdot \mid c^G_k) \,\Vert\, \pi_\theta(\cdot \mid \emptyset)\big)`$: how much the conditionals use their context |
+| `frac_decided` | fraction of the variables whose marginal $`m_k`$ puts more than 0.99 on one value |
+| `H_pos0` ... `H_pos7` | mean conditional entropy of the variables of ranks $`[b\,n/8, (b+1)\,n/8)`$ in the generation order |
+| `ll_best` | mean over the variables of $`\log \pi_\theta(x^*_k \mid c^G_k)`$, $`x^*`$ = best solution found so far |
+
+*Effect of the update* that follows the log point (population sorted by score, elites = best half), with $`\pi_{\text{old}}`$ / $`\pi_\theta`$ the model before / after the $`E`$ epochs, and $`\sigma_F`$ a new random order never used in training:
+
+| Column | Definition |
+|---|---|
+| `dLL_gen_elite`, `dLL_gen_rest` | mean change of $`\log \pi(x_k \mid c^G_k)`$ over the variables and the elites / the other individuals |
+| `dLL_fresh_elite`, `dLL_fresh_rest` | same in the contexts of $`\sigma_F`$ (transfer of the update to an unseen order) |
+| `kl_cross`, `kl_train`, `kl_cross_rev`, `kl_train_rev` | the 4 exact KLs of the loss between $`\pi_{\text{old}}`$ and $`\pi_\theta`$ (mean per variable), with training contexts $`\sigma_T = \sigma_F`$ (`train_order=sigma`) or $`\sigma_G`$ (`delta`): $`\mathrm{KL}(\pi_{\text{old}}^G \Vert \pi_\theta^T)`$, $`\mathrm{KL}(\pi_{\text{old}}^T \Vert \pi_\theta^T)`$ and their reverses |
 
 ```
 python main.py adv=ties surrogate=ratio_train kl=full_train distill_gamma=1.0 distill_M=100 diagnostics=true
@@ -107,7 +129,7 @@ Each run writes in `savedir = results/<job>/`:
 | File | Content |
 |---|---|
 | `setter_conf.yaml` | full resolved config (+ launch command, hostname, architecture actually used) |
-| `curve.csv` | every `log_every` evaluations: `evals, time_s, mean, std, median, min, max, q10, q25, q75, q90, dist_mean, dist_std, inst_0..inst_{I-1}`: statistics over the I x R runs (I instances, R restarts) of the best-so-far score; `dist_mean` / `dist_std` = mean / std over the current population of the Hamming distance to the best solution found so far, averaged over the runs (Fig. 2b); `inst_i` = mean over the restarts of instance i; then `order_kl, ctx_tv` (empty unless `diagnostics: true`, see above) |
+| `curve.csv` | every `log_every` evaluations: `evals, time_s, mean, std, median, min, max, q10, q25, q75, q90, dist_mean, dist_std, order_kl ... H_pos7, inst_0..inst_{I-1}`: statistics over the I x R runs (I instances, R restarts) of the best-so-far score; `dist_mean` / `dist_std` = mean / std over the current population of the Hamming distance to the best solution found so far, averaged over the runs (Fig. 2b); `inst_i` = mean over the restarts of instance i; `order_kl` ... `H_pos7`: diagnostics (empty unless `diagnostics: true`, see above) |
 | `final_scores.csv` | best score of each run: `instance, restart, score` |
 | `summary.yaml` | final statistics, runtime, direction (`max` for NK/NK3 fitness, `min` for QUBO energy) |
 
@@ -122,7 +144,7 @@ parametres[seed]="0;1;2"                                   # ';' -> cartesian pr
 parametres[type_problem:dim:type_instance]="NK:256:4;QUBO:128:0"   # ':' -> coupled keys
 ```
 
-In `grids/`: `param_grid.sh` (default, small example), `param_grid_debug.sh` (pipeline test), and `param_grid_orders.sh`, `param_grid_core.sh` (29 variants x 2 problems x 3 seeds), `param_grid_full.sh` (132 variants x 2 x 3), `param_grid_fig2.sh` (132 variants on NK n=256 K=4, one seed: Fig. 2 of the paper, to run with `--config config_paper_standard`) generated by `python scripts/make_grid.py --stage <stage> --problems ... --seeds ... --param_grid <file>`, and `param_grid_fig2_paper.sh` (written by hand: Fig. 2 with the paper architecture, `--config config_paper_standard`, `adv=ties`, exact KLs `full_*` only, `train_hidden` in true / false / input: 66 jobs), `param_grid_paper_code.sh` (written by hand: paper variant `ratio_gen` + `full_cross`, `adv=ties`, 4 orders x `train_hidden` x `input_encoding` x `binary_output`, `--config config_paper_standard`: 48 jobs), `param_grid_diag.sh` (written by hand: `full_cross` vs `full_train` with `diagnostics=true`, `ratio_train`, `adv=ties`, every order, shared network of `config_base`: 6 jobs), `param_grid_distill.sh` (written by hand: order distillation with `distill_gamma` in 0 / 0.3 / 1 / 3 and diagnostics, 3 (surrogate, kl) pairs, (sigma,sigma), `adv=ties`, NK n=256 K=4: 12 jobs).
+In `grids/`: `param_grid.sh` (default, small example), `param_grid_debug.sh` (pipeline test), and `param_grid_orders.sh`, `param_grid_core.sh` (29 variants x 2 problems x 3 seeds), `param_grid_full.sh` (132 variants x 2 x 3), `param_grid_fig2.sh` (132 variants on NK n=256 K=4, one seed: Fig. 2 of the paper, to run with `--config config_paper_standard`) generated by `python scripts/make_grid.py --stage <stage> --problems ... --seeds ... --param_grid <file>`, and `param_grid_fig2_paper.sh` (written by hand: Fig. 2 with the paper architecture, `--config config_paper_standard`, `adv=ties`, exact KLs `full_*` only, `train_hidden` in true / false / input: 66 jobs), `param_grid_paper_code.sh` (written by hand: paper variant `ratio_gen` + `full_cross`, `adv=ties`, 4 orders x `train_hidden` x `input_encoding` x `binary_output`, `--config config_paper_standard`: 48 jobs), `param_grid_diag.sh` (written by hand: `full_cross` vs `full_train` with `diagnostics=true`, `ratio_train`, `adv=ties`, every order, shared network of `config_base`: 6 jobs), `param_grid_diag_frozen.sh` (same as `param_grid_diag.sh` with `train_hidden=false`: 6 jobs), `param_grid_diag2.sh` (written by hand: all the diagnostics, `ratio_train`, `adv=ties`, shared network / one network per variable (paper's standard version, 2 x 20 Tanh) x `train_hidden` true / false / input x (sigma,sigma) and (delta,sigma) with `full_cross`, `full_train`, `full_cross_rev`, `full_train_rev` + (sigma,delta) and (delta,delta): 60 jobs), `param_grid_distill.sh` (written by hand: order distillation with `distill_gamma` in 0 / 0.3 / 1 / 3 and diagnostics, 3 (surrogate, kl) pairs, (sigma,sigma), `adv=ties`, NK n=256 K=4: 12 jobs).
 
 ```
 bash launcher.sh <nom_xps> [--local [--nb_parallel 4]] [--dev] [--gputype v100|a100|h100] [--cpu] [--hacienda]
