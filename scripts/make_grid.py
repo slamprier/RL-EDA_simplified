@@ -14,12 +14,13 @@ on the GPU). A CSV manifest with the configuration of each line is written next 
 Stages:
     orders     4 order configurations x {original variant, corrected variant}
     adv        (sigma, sigma) x surrogate {ratio_train, log} x advantages {old, ties, ties_pos}
-    sur_kl     {(sigma, sigma), (delta, sigma)} x surrogate {ratio_gen, ratio_train, log} x 6 KL variants, tie-averaged advantages
+    sur_kl     {(sigma, sigma), (delta, sigma)} x surrogate {ratio_gen, ratio_train, log} x 5 KL variants of the term kl1
+               (kl1_est x kl1_ctx: exact x {cross, gen, train}, k1 x {cross, gen}), tie-averaged advantages
     core       union of orders, adv and sur_kl restricted to (sigma, sigma)
     full       every distinct combination (configurations that coincide when sigma_T = sigma_G are counted once)
 
-When the training order equals the generation order (train_order = delta), ratio_gen = ratio_train and the three
-KL variants of each family coincide; only the cheapest canonical version is kept (ratio_gen, full_cross, k1_cross).
+When the training order equals the generation order (train_order = delta), ratio_gen = ratio_train and the KL
+contexts cross, gen and train coincide; only the canonical version is kept (ratio_gen, kl1_ctx = cross).
 """
 import argparse
 import csv
@@ -28,11 +29,34 @@ import os
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from eda_strategies.RL_EDA import GEN_ORDERS, TRAIN_ORDERS, ADVANTAGES, SURROGATES, KLS  # noqa: E402
+from eda_strategies.RL_EDA import GEN_ORDERS, TRAIN_ORDERS, ADVANTAGES, SURROGATES, KL_EST, KL_CTX  # noqa: E402
 
-ORIGINAL = dict(adv="old", surrogate="ratio_gen", kl="full_cross")
-CORRECTED = dict(adv="ties", surrogate="ratio_train", kl="k1_cross")
+# (estimator, context) of the KL term kl1 on the population (k1 is not defined in the train context)
+KLS = [(e, c) for e in KL_EST for c in KL_CTX if not (e == "k1" and c == "train")]
+ORIGINAL = dict(adv="old", surrogate="ratio_gen", kl1_est="exact", kl1_ctx="cross")
+CORRECTED = dict(adv="ties", surrogate="ratio_train", kl1_est="k1", kl1_ctx="cross")
 ORDER_CONFIGS = [("delta", "delta"), ("sigma", "delta"), ("delta", "sigma"), ("sigma", "sigma")]
+
+
+def upgrade_conf(conf):
+    """Read the setter_conf.yaml of a job run before the KL terms (Dec. 2026) with the current keys: kl, beta,
+    beta_mode, kl_target, beta_min, beta_max -> kl1_*; distill_gamma, distill_M -> kl2_* (k1 on fresh samples, cross)."""
+    if "kl" not in conf or "kl1_est" in conf:
+        return conf
+    conf = dict(conf)
+    kl = conf.pop("kl")
+    est, ctx = kl.split("_", 1) if kl.startswith("k1") else ("exact", kl[len("full_"):])
+    if ctx.endswith("_rev"):      # reverse KLs (removed)
+        est, ctx = "exact_rev", ctx[:-len("_rev")]
+    conf.update(kl1_est=est, kl1_ctx=ctx, kl1_data="pop")
+    for old, new in (("beta", "kl1_beta"), ("beta_mode", "kl1_mode"), ("kl_target", "kl1_target"),
+                     ("beta_min", "kl1_beta_min"), ("beta_max", "kl1_beta_max"), ("distill_gamma", "kl2_beta"),
+                     ("distill_M", "kl2_M")):
+        if old in conf:
+            conf[new] = conf.pop(old)
+    conf.update(kl2_data="fresh", kl2_est="k1", kl2_ctx="cross")
+    conf.setdefault("kl2_beta", 0.0)
+    return conf
 
 
 def canonical(cfg):
@@ -41,10 +65,7 @@ def canonical(cfg):
     if cfg["train_order"] == "delta":
         if cfg["surrogate"] == "ratio_train":
             cfg["surrogate"] = "ratio_gen"
-        if cfg["kl"].startswith("full"):
-            cfg["kl"] = "full_cross"
-        if cfg["kl"].startswith("k1"):
-            cfg["kl"] = "k1_cross"
+        cfg["kl1_ctx"] = "cross"
     return cfg
 
 
@@ -56,14 +77,14 @@ def stage_configs(stage):
                 cfgs.append(dict(gen_order=g, train_order=t, **variant))
     if stage in ("adv", "core"):
         for su, a in itertools.product(("ratio_train", "log"), ADVANTAGES):
-            cfgs.append(dict(gen_order="sigma", train_order="sigma", adv=a, surrogate=su, kl="k1_cross"))
+            cfgs.append(dict(gen_order="sigma", train_order="sigma", adv=a, surrogate=su, kl1_est="k1", kl1_ctx="cross"))
     if stage in ("sur_kl", "core"):
         orders = [("sigma", "sigma")] if stage == "core" else [("sigma", "sigma"), ("delta", "sigma")]
-        for (g, t), su, kl in itertools.product(orders, SURROGATES, KLS):
-            cfgs.append(dict(gen_order=g, train_order=t, adv="ties", surrogate=su, kl=kl))
+        for (g, t), su, (e, c) in itertools.product(orders, SURROGATES, KLS):
+            cfgs.append(dict(gen_order=g, train_order=t, adv="ties", surrogate=su, kl1_est=e, kl1_ctx=c))
     if stage == "full":
-        for g, t, a, su, kl in itertools.product(GEN_ORDERS, TRAIN_ORDERS, ADVANTAGES, SURROGATES, KLS):
-            cfgs.append(dict(gen_order=g, train_order=t, adv=a, surrogate=su, kl=kl))
+        for g, t, a, su, (e, c) in itertools.product(GEN_ORDERS, TRAIN_ORDERS, ADVANTAGES, SURROGATES, KLS):
+            cfgs.append(dict(gen_order=g, train_order=t, adv=a, surrogate=su, kl1_est=e, kl1_ctx=c))
 
     # canonicalize and deduplicate while keeping the order
     seen, out = set(), []
@@ -75,7 +96,7 @@ def stage_configs(stage):
     return out
 
 
-VARIANT_KEYS = ["gen_order", "train_order", "adv", "surrogate", "kl"]
+VARIANT_KEYS = ["gen_order", "train_order", "adv", "surrogate", "kl1_est", "kl1_ctx"]
 
 
 def write_param_grid(args, cfgs):
@@ -105,7 +126,7 @@ def main():
                         help='problems as "TYPE DIM TYPE_INSTANCE", e.g. "NK 256 4" "QUBO 128 0" "NK3 128 2"')
     parser.add_argument("--seeds", nargs="+", type=int, default=[0])
     parser.add_argument("--device", default="cuda:0")
-    parser.add_argument("--extra", default="", help="extra arguments passed to main_rl_eda.py (e.g. '--beta 1 --nb_train 50')")
+    parser.add_argument("--extra", default="", help="extra arguments passed to main_rl_eda.py (e.g. '--kl1_beta 1 --nb_train 50')")
     parser.add_argument("--tag", default="", help="tag added to the result file names")
     parser.add_argument("--out", default="runs.sh")
     parser.add_argument("--param_grid", default=None, help="write a param grid file for launcher.sh instead (bare name: written in grids/)")
@@ -117,9 +138,8 @@ def main():
         return
     lines, rows = [], []
     for pb, cfg, seed in itertools.product(args.problems, cfgs, args.seeds):
-        cmd = ("python main_rl_eda.py %s --device %s --seed %d --gen_order %s --train_order %s --adv %s "
-               "--surrogate %s --kl %s" % (pb, args.device, seed, cfg["gen_order"], cfg["train_order"],
-                                           cfg["adv"], cfg["surrogate"], cfg["kl"]))
+        cmd = "python main_rl_eda.py %s --device %s --seed %d " % (pb, args.device, seed) \
+            + " ".join("--%s %s" % (k, cfg[k]) for k in VARIANT_KEYS)
         if args.tag:
             cmd += " --tag %s" % args.tag
         if args.extra:
@@ -133,7 +153,7 @@ def main():
     os.chmod(args.out, 0o755)
     manifest = os.path.splitext(args.out)[0] + "_manifest.csv"
     with open(manifest, "w", newline="") as f:
-        w = csv.DictWriter(f, fieldnames=["problem", "seed", "gen_order", "train_order", "adv", "surrogate", "kl"])
+        w = csv.DictWriter(f, fieldnames=["problem", "seed"] + VARIANT_KEYS)
         w.writeheader()
         w.writerows(rows)
     print("%d configurations x %d problems x %d seeds = %d runs -> %s (+ %s)"

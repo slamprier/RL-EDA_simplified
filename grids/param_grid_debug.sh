@@ -7,4 +7,4 @@ declare -A parametres
 
 parametres[type_problem:dim:type_instance]="NK:64:4;QUBO:64:0"
 parametres[seed]="0;1"
-parametres[adv:surrogate:kl]="old:ratio_gen:full_cross;ties:ratio_train:k1_cross"
+parametres[adv:surrogate:kl1_est:kl1_ctx]="old:ratio_gen:exact:cross;ties:ratio_train:k1:cross"

@@ -3,7 +3,7 @@ import argparse
 import datetime
 import os
 
-from experiment import run_experiment, resolve_architecture, DEFAULTS
+from experiment import run_experiment, resolve_architecture, is_param, KL_DEFAULTS
 
 import warnings
 
@@ -33,15 +33,12 @@ if __name__ == '__main__':
     parser.add_argument('--numberHiddenLayersG', type=int, default=-1, help='number of hidden layers in the generator in addition to the input layer (-1: int(max(0, log2(N) + max_card - 8)) with shared parameters, 0 without)')
     parser.add_argument('--nh', type=int, default=None, help='number of neurons in each hidden layer of the generator (default: 100 with shared parameters, 20 without; -1: N)')
     parser.add_argument('--activation', type=str, default=None, help='activation function in generator: Tanh, relu, gelu, leaky_relu (default: relu with shared parameters, Tanh without)')
-    parser.add_argument('--distill_gamma', type=float, default=0.0, help='weight of the optional order-distillation term (0 = off): + gamma * mean log pi_theta(x | sigma_T) on fresh samples x ~ pi_old(.|sigma_G)')
-    parser.add_argument('--distill_M', type=int, default=100, help='samples of the old model drawn per update for the distillation term')
     parser.add_argument('--share_params', action=argparse.BooleanOptionalAction, default=True, help='one network shared by all variables (default) or one network per variable (--no-share_params, standard version of the paper: by default 1 hidden layer of 20 Tanh neurons)')
      
     parser.add_argument('--epsilon', type=float, default=0.001, help='probability threshold')
 
 
     # RL options
-    parser.add_argument('--beta', type=float, default=1, help='beta : KL coefficient')
     parser.add_argument('--nb_train', type=int, default=50, help='nb epoch training at each iteration')
     parser.add_argument('--learning_rate', type=float, default=0.001, help='learning rate optimizer')
 
@@ -50,7 +47,11 @@ if __name__ == '__main__':
     parser.add_argument('--train_order', type=str, default="sigma", choices=["sigma", "delta"], help='training order: new random order at each epoch (sigma) or generation order (delta)')
     parser.add_argument('--adv', type=str, default="old", choices=["old", "ties", "ties_pos"], help='advantages: old (arbitrary tie-break), ties (tie-averaged), ties_pos (positive part of U, tie-averaged)')
     parser.add_argument('--surrogate', type=str, default="ratio_gen", choices=["ratio_gen", "ratio_train", "log"], help='surrogate: ratio with old policy in generation context, ratio with old policy in training context, or log-likelihood (IGO-ML)')
-    parser.add_argument('--kl', type=str, default="full_cross", choices=["full_cross", "full_gen", "full_train", "full_cross_rev", "full_train_rev", "k1_cross", "k1_gen", "k1_train"], help='KL regularization variant')
+    # KL terms (eda_strategies/RL_EDA.py): objective = surrogate - sum_j beta_j KL_j, term j set by --kl<j>_<key>
+    for j, term in KL_DEFAULTS.items():
+        for k, v in term.items():
+            parser.add_argument('--kl%d_%s' % (j, k), type=type(v), default=v,
+                                help='KL term %d: %s (beta 0 = off; mode fixed|adaptive; data pop|fresh; est exact|k1; ctx cross|gen|train)' % (j, k))
     parser.add_argument('--input_encoding', type=str, default="onehot", choices=["onehot", "paper"], help='binary variables: onehot (2 inputs, unknown -> 0) or paper (1 input x*mask*2-1, unknown -> -1, paper code)')
     parser.add_argument('--binary_output', type=str, default="softmax", choices=["softmax", "sigmoid"], help='binary variables: softmax over 2 logits or sigmoid of 1 logit (paper code)')
     parser.add_argument('--train_hidden', type=str, default="true", choices=["true", "false", "input"], help='true: train all the layers of the generator; false: only the output layer (original code of this repository); input: input and output layers, hidden layers frozen (paper code)')
@@ -79,15 +80,18 @@ if __name__ == '__main__':
     nh, activation, numberHiddenLayersG = resolve_architecture(dim, dim_variables, args.share_params, args.nh,
                                                                args.activation, args.numberHiddenLayersG)
 
+    a = vars(args)
     name_file_result = "Test_" + type_strategy + "_" + type_problem + "_N_" + str(dim) + "_t_" + str(
-        type_instance) + "_lambda_" + str(args.lambda_) + "_beta_" + str(args.beta) + "_nb_train_" + str(
+        type_instance) + "_lambda_" + str(args.lambda_) + "_nb_train_" + str(
         args.nb_train) + "_L_" + str(numberHiddenLayersG) + "_nh_" + str(nh) + "_activation_" + str(activation) \
         + "_gen_" + args.gen_order + "_train_" + args.train_order + "_adv_" + args.adv + "_sur_" + args.surrogate \
-        + "_kl_" + args.kl + "_trainhid_" + args.train_hidden + "_share_" + str(int(args.share_params)) \
+        + "".join("_kl%d_%s_%s_%s_%s_%g" % (j, a["kl%d_data" % j], a["kl%d_est" % j], a["kl%d_ctx" % j], a["kl%d_mode" % j],
+                                                a["kl%d_beta" % j] if a["kl%d_mode" % j] == "fixed" else a["kl%d_target" % j])
+                  for j in KL_DEFAULTS if a["kl%d_beta" % j] > 0) + "_trainhid_" + args.train_hidden + "_share_" + str(int(args.share_params)) \
         + (("_" + args.tag) if args.tag else "") + "_" + datetime.datetime.now().strftime("%Y-%m-%d_%H-%M-%S") \
         + "_" + str(args.seed) + ".txt"
 
-    params = {k: v for k, v in vars(args).items() if k in DEFAULTS}
+    params = {k: v for k, v in vars(args).items() if is_param(k)}
 
     # Lancement des (nb_instances * nb_restarts) runs
     list_scores, _ = run_experiment(type_problem, dim, type_instance, name_file=pathResult + name_file_result,

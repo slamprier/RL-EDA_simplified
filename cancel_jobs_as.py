@@ -19,7 +19,7 @@ import subprocess
 
 
 # Cancel (scancel) the SLURM array tasks of an xp whose configuration matches given values (from <dir>/configs.csv).
-#   python cancel_jobs_as.py --dir $WORK/rl_eda/xp/<nom_xps> --job <array id> --key_vals '[adv=old;kl=full_cross],[seed=2]'
+#   python cancel_jobs_as.py --dir $WORK/rl_eda/xp/<nom_xps> --job <array id> --key_vals '[adv=old;kl1_est=exact],[seed=2]'
 #   python cancel_jobs_as.py --dir $WORK/rl_eda/xp/<nom_xps> --job <array id> --id 12 --features 'seed'
 #       (all tasks with the same configuration as task 12, whatever their seed)
 # (copied from rl_adaptive_adversary, branch sylvain)

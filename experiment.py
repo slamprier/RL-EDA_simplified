@@ -5,11 +5,13 @@ Shared by main_rl_eda.py (argparse entry point) and main.py (hydra entry point u
 import math
 import os
 import random
+import re
 
 import numpy as np
 import torch
 
 from eda_strategies.FactoryStrategyEA import FactoryStrategyEA
+from eda_strategies.RL_EDA import KL_TERM_DEFAULTS
 from environment.qubo import getTensorInstances_QUBO, get_Score_trajectoriesQUBO_cuda
 from environment.nk import getTensorInstances_NK, get_Score_trajectoriesNK_cuda
 
@@ -17,12 +19,35 @@ from environment.nk import getTensorInstances_NK, get_Score_trajectoriesNK_cuda
 DEFAULTS = dict(
     type_strategy="RL-EDA", seed=0, verbose=False, device="cuda:0", nb_instances_test=10, nb_restarts=10,
     budget=10000, lambda_=10, numberHiddenLayersG=-1, nh=None, activation=None, share_params=True,
-    epsilon=0.001, beta=1.0, nb_train=50, learning_rate=0.001, gen_order="sigma", train_order="sigma",
-    adv="old", surrogate="ratio_gen", kl="full_cross", train_hidden=True, mu=3, rho=0.1,
-    instances_dir="instances", distill_gamma=0.0, distill_M=100, diagnostics=False,
-    input_encoding="onehot", binary_output="softmax",
-    beta_mode="fixed", kl_target=0.01, beta_min=0.01, beta_max=1000.0,
+    epsilon=0.001, nb_train=50, learning_rate=0.001, gen_order="sigma", train_order="sigma",
+    adv="old", surrogate="ratio_gen", train_hidden=True, mu=3, rho=0.1,
+    instances_dir="instances", diagnostics=False, input_encoding="onehot", binary_output="softmax",
 )
+# KL terms (see eda_strategies/RL_EDA.py): flat keys kl<j>_<key>, j = 1, 2, ... (more terms: kl3_beta=..., etc.).
+# Default: term 1 = beta 1 fixed, exact KL on the population, cross context (original code); term 2 = off
+# (beta 0; fresh samples of pi_old when switched on).
+KL_DEFAULTS = {1: dict(KL_TERM_DEFAULTS), 2: dict(KL_TERM_DEFAULTS, beta=0.0, data="fresh")}
+for _j, _t in KL_DEFAULTS.items():
+    DEFAULTS.update({"kl%d_%s" % (_j, k): v for k, v in _t.items()})
+KL_KEY = re.compile(r"^kl(\d+)_(%s)$" % "|".join(KL_TERM_DEFAULTS))
+
+
+def is_param(key):
+    """True for a parameter of run_experiment (DEFAULTS, or a key kl<j>_<key> of any KL term j)."""
+    return key in DEFAULTS or KL_KEY.match(key) is not None
+
+
+def kl_terms_from_params(p):
+    """List of the KL terms (dicts, ordered by j) given by the flat keys kl<j>_<key> of p."""
+    terms = {}
+    for k, v in p.items():
+        m = KL_KEY.match(k)
+        if m:
+            terms.setdefault(int(m.group(1)), dict(KL_TERM_DEFAULTS))[m.group(2)] = v
+    js = sorted(terms)
+    if js != list(range(1, len(js) + 1)):
+        raise ValueError("KL terms must be numbered 1, 2, ...: got %s" % js)
+    return [terms[j] for j in js]
 
 # score direction of each problem (scores returned / logged in the natural scale of the problem)
 SCORE_DIRECTION = {"NK": "max", "NK3": "max", "QUBO": "min"}
@@ -46,7 +71,7 @@ def run_experiment(type_problem, dim, type_instance, name_file=None, logger=None
     (runs ordered instance by instance: r = instance * nb_restarts + restart; NK: fitness to maximize,
     QUBO: energy to minimize) and resolved holds the architecture parameters actually used."""
     p = dict(DEFAULTS)
-    unknown = set(params) - set(p)
+    unknown = {k for k in params if not is_param(k)}
     if unknown:
         raise ValueError("unknown parameters: %s" % sorted(unknown))
     p.update(params)
@@ -80,13 +105,11 @@ def run_experiment(type_problem, dim, type_instance, name_file=None, logger=None
                                              p["numberHiddenLayersG"])
 
     strategy = FactoryStrategyEA().createStrategyEA(
-        p["type_strategy"], dim, lambda_, p["mu"], p["rho"], p["beta"], device, L, nh, p["nb_train"],
+        p["type_strategy"], dim, lambda_, p["mu"], p["rho"], device, L, nh, p["nb_train"],
         p["epsilon"], p["learning_rate"], dim_variables, activation,
         gen_order=p["gen_order"], train_order=p["train_order"], adv=p["adv"], surrogate=p["surrogate"],
-        kl=p["kl"], train_hidden=p["train_hidden"], share_params=p["share_params"],
-        distill_gamma=p["distill_gamma"], distill_M=p["distill_M"], diagnostics=p["diagnostics"],
-        input_encoding=p["input_encoding"], binary_output=p["binary_output"],
-        beta_mode=p["beta_mode"], kl_target=p["kl_target"], beta_min=p["beta_min"], beta_max=p["beta_max"])
+        kl_terms=kl_terms_from_params(p), train_hidden=p["train_hidden"], share_params=p["share_params"],
+        diagnostics=p["diagnostics"], input_encoding=p["input_encoding"], binary_output=p["binary_output"])
 
     if type_problem == "QUBO":
         scores = get_Score_trajectoriesQUBO_cuda(strategy, N, p["nb_instances_test"], p["nb_restarts"], p["budget"],

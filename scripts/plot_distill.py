@@ -1,13 +1,13 @@
 """Curves of an xp directory of launcher.sh for the order distillation: one row per combination of the --rows keys
-(default surrogate, kl), one curve per value of --vary (default distill_gamma), and one column per metric of curve.csv:
+(default surrogate, kl1_ctx), one curve per value of --vary (default kl2_beta: coefficient of the distillation term), and one column per metric of curve.csv:
 best-so-far score, Hamming distance to the best solution, and the diagnostics order_kl / ctx_tv (when logged).
 
     python scripts/plot_distill.py $WORK/rl_eda/xp/distill
-    python scripts/plot_distill.py <xp dir> --vary distill_M --fix distill_gamma=1
-    python scripts/plot_distill.py <xp dir> --rows surrogate kl gen_order --metrics mean order_kl
+    python scripts/plot_distill.py <xp dir> --vary kl2_M --fix kl2_beta=1
+    python scripts/plot_distill.py <xp dir> --rows surrogate kl1_ctx gen_order --metrics mean order_kl
 
---vary KEY    key giving one curve per value (default distill_gamma)
---rows KEYS   keys giving one row per value combination (default surrogate kl)
+--vary KEY    key giving one curve per value (default kl2_beta)
+--rows KEYS   keys giving one row per value combination (default surrogate kl1_ctx)
 --fix K=V     fixed values (filter on the resolved config of the jobs)
 --metrics     columns of curve.csv to plot (default mean dist_mean order_kl ctx_tv; missing / empty ones are skipped)
 
@@ -18,12 +18,16 @@ Outputs in <xp dir>/summaries/distill/: distill_curves.png and distill_final.csv
 import argparse
 import glob
 import os
+import sys
 
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from make_grid import upgrade_conf  # noqa: E402
 
 LABELS = {"mean": "best-so-far score", "median": "best-so-far score (median)",
           "dist_mean": "Hamming distance to best", "order_kl": "order_kl (nats / sequence)", "ctx_tv": "ctx_tv"}
@@ -52,15 +56,15 @@ def load_jobs(xp_dir):
         cv = pd.read_csv(curve)
         if cv.empty:
             continue
-        jobs.append((yaml.safe_load(open(conf)), cv))
+        jobs.append((upgrade_conf(yaml.safe_load(open(conf))), cv))
     return jobs
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("xp_dir")
-    ap.add_argument("--vary", default="distill_gamma")
-    ap.add_argument("--rows", nargs="+", default=["surrogate", "kl"])
+    ap.add_argument("--vary", default="kl2_beta")
+    ap.add_argument("--rows", nargs="+", default=["surrogate", "kl1_ctx"])
     ap.add_argument("--fix", nargs="*", default=[])
     ap.add_argument("--metrics", nargs="+", default=["mean", "dist_mean", "order_kl", "ctx_tv"])
     ap.add_argument("--out", default=None, help="output dir (default <xp dir>/summaries/distill)")

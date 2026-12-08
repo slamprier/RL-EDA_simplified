@@ -33,13 +33,6 @@ write_txt: false                 # also write the legacy txt file of main_rl_eda
 # ---------------- strategy ----------------
 type_strategy: RL-EDA            # RL-EDA, UMDA, PBIL
 lambda_: 10                      # population size
-beta: 1.0                        # KL coefficient
-beta_mode: fixed                 # fixed: KL coefficient beta | adaptive: one coefficient per run, initialized at beta,
-                                 # doubled (halved) after an update whose KL (kl_cross for full_cross, kl_train for
-                                 # full_train) is above 1.5 kl_target (below kl_target / 1.5), clamped to [beta_min, beta_max]
-kl_target: 0.01                  # target KL per variable of beta_mode=adaptive (delta of the PPO-KL rule)
-beta_min: 0.01
-beta_max: 1000.0
 nb_train: 50                     # epochs E per generation
 learning_rate: 0.001
 epsilon: 0.001                   # probability threshold
@@ -65,12 +58,38 @@ gen_order: sigma                 # sigma (random) | delta (fixed)
 train_order: sigma               # sigma (new random order per epoch) | delta (generation order)
 adv: old                         # old | ties | ties_pos
 surrogate: ratio_gen             # ratio_gen | ratio_train | log
-kl: full_cross                   # full_cross | full_gen | full_train | full_cross_rev | full_train_rev | k1_cross | k1_gen | k1_train
 
-# optional order distillation (see eda_strategies/RL_EDA.py): + distill_gamma * mean log pi_theta(x | sigma_T)
-# on fresh samples x ~ pi_old(.|sigma_G) of the old model (no evaluation of f); 0 = off
-distill_gamma: 0.0
-distill_M: 100                   # samples drawn per update (chunks of lambda_, one chunk per epoch, cycling)
+# KL terms (eda_strategies/RL_EDA.py): maximized objective = surrogate - sum_j kl<j>_beta * KL_j
+#   beta     : coefficient (initial value if adaptive); 0 = term off
+#   mode     : fixed | adaptive (PPO-KL rule per run: x2 if the KL measured after the update > 1.5 target,
+#              /2 if < target / 1.5, clamped to [beta_min, beta_max])
+#   data     : pop (trained population) | fresh (M fresh samples of pi_old drawn with gen_order, chunks of lambda_,
+#              one chunk per epoch, cycling)
+#   ctx      : pi_old in the generation context G; pi_theta in cross: training context T (= G if train_order=delta,
+#              new random order if sigma) | gen: G | train: T, pi_old in T too (exact only)
+#   est      : exact (exact KL per variable) | k1 (log pi_old(x_k|G) - log pi_theta(x_k|ctx), ctx cross or gen)
+# Old options: kl=full_cross -> {pop, exact, cross}; full_gen -> {pop, exact, gen}; full_train -> {pop, exact, train};
+# k1_cross -> {pop, k1, cross}; k1_gen -> {pop, k1, gen}; distill_gamma=g -> kl2 = {beta g, fresh, k1, cross}.
+# More terms: +kl3_beta=... +kl3_data=... (missing keys take the kl1 defaults below).
+kl1_beta: 1.0
+kl1_mode: fixed
+kl1_target: 0.01
+kl1_beta_min: 0.01
+kl1_beta_max: 1000.0
+kl1_data: pop
+kl1_M: 100
+kl1_est: exact
+kl1_ctx: cross
+kl2_beta: 0.0
+kl2_mode: fixed
+kl2_target: 0.01
+kl2_beta_min: 0.01
+kl2_beta_max: 1000.0
+kl2_data: fresh
+kl2_M: 100
+kl2_est: exact
+kl2_ctx: cross
+
 diagnostics: false               # log the model diagnostics in curve.csv (DIAG_COLS of utils/result_logger.py, README)
 
 # ---------------- hydra: no outputs/ dir, no chdir, hydra log in savedir ----------------

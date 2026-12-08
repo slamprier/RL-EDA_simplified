@@ -27,13 +27,11 @@ Notation: $`\sigma_G`$ (resp. $`\sigma_T`$) is the generation (resp. training) o
 | `--train_order` | `sigma` (default), `delta` | new random order per individual at each training epoch, or the generation order |
 | `--adv` | `old` (default), `ties`, `ties_pos` | utilities $`U`$ linearly spaced in $`[-1,1]`$ over the sorted population, ties broken arbitrarily; same utility averaged over tied individuals; positive part $`\max(U,0)`$ averaged over ties |
 | `--surrogate` | `ratio_gen` (default), `ratio_train`, `log` | term weighted by $`A_i`$, for each variable $`k`$: $`\pi_\theta(x_k \mid c^T_k) / \pi_{\text{old}}(x_k \mid c^G_k)`$; $`\pi_\theta(x_k \mid c^T_k) / \pi_{\text{old}}(x_k \mid c^T_k)`$; $`\log \pi_\theta(x_k \mid c^T_k)`$ (IGO-ML) |
-| `--kl` | `full_cross` (default), `full_gen`, `full_train`, `full_cross_rev`, `full_train_rev`, `k1_cross`, `k1_gen`, `k1_train` | `full_*`: exact per-variable divergence $`\mathrm{KL}\big(\pi_{\text{old}}(\cdot \mid c^a_k) \,\Vert\, \pi_\theta(\cdot \mid c^b_k)\big)`$; `k1_*`: sampled log-ratio $`\log \pi_{\text{old}}(x_k \mid c^a_k) - \log \pi_\theta(x_k \mid c^b_k)`$. The suffix gives $`(a,b)`$: `cross` = $`(G,T)`$, `gen` = $`(G,G)`$, `train` = $`(T,T)`$. `full_cross_rev` / `full_train_rev`: reverse divergences $`\mathrm{KL}\big(\pi_\theta(\cdot \mid c^T_k) \,\Vert\, \pi_{\text{old}}(\cdot \mid c^a_k)\big)`$ with $`a = G`$ / $`a = T`$. `k1_cross` is the sequence-level KL of the corrected paper |
+| `--kl<j>_<key>` | see *KL terms* below | KL penalties $`\beta_j\,\mathrm{KL}_j`$ subtracted from the surrogate (default: one term, exact KL on the population in the cross context, $`\beta_1 = 1`$, as the original code) |
 | `--train_hidden` | `true` (default), `false`, `input` | train all the layers of the generator; only its output layer (original code of this repository); the input and output layers, the hidden `nh`→`nh` layers staying at their random initialization (paper's code, GoudetOlivier/RL-EDA) |
 | `--input_encoding` | `onehot` (default), `paper` | binary variables: 2 inputs per variable, `one_hot(x)*2-1` for a known variable and `(0, 0)` for an unknown one; or 1 input `x*mask*2-1`, i.e. an unknown variable is encoded `-1`, like a known `x = 0` (paper's code) |
 | `--binary_output` | `softmax` (default), `sigmoid` | binary variables: softmax over 2 logits, or one logit $`z`$ with $`P(x=1) = \sigma(z)`$ (paper's code) |
 | `--share_params` / `--no-share_params` | on by default | one network shared by all variables (input and hidden layers shared, one output head per variable), or one independent network per variable (standard version of the paper; then by default 1 hidden layer of 20 `Tanh` neurons, i.e. `--numberHiddenLayersG 0 --nh 20 --activation Tanh`; `config_paper_standard` uses 2, see below) |
-| `--distill_gamma` | `0` (default = off), $`\gamma \ge 0`$ | weight $`\gamma`$ of the optional order-distillation term (see below) |
-| `--distill_M` | `100` (default) | number $`M`$ of samples of the old model drawn at each update for the distillation term |
 
 The order configurations of the paper are:
 - `(delta,delta)`: `--gen_order delta --train_order delta`
@@ -41,33 +39,39 @@ The order configurations of the paper are:
 - `(delta,sigma)`: `--gen_order delta --train_order sigma`
 - `(sigma,sigma)`: default
 
-### Order distillation and model diagnostics (optional, off by default)
+### KL terms
 
-**Distillation** (`distill_gamma` $`= \gamma > 0`$, `distill_M` $`= M`$). Notation: $`\lambda`$ the population size (`lambda_`), $`n`$ the number of variables, $`E`$ the number of epochs (Adam steps) per update (`nb_train`), $`\pi_{\text{old}}`$ the model at the start of the update.
+The maximized objective of each Adam step is $`\text{surrogate} - \sum_j \beta_j\,\mathrm{KL}_j`$. Each term $`j = 1, 2, \dots`$ is set by flat keys `kl<j>_<key>` (hydra: `kl1_beta=...`; argparse: `--kl1_beta ...`; `config_base` defines `kl1_*` and `kl2_*`, add more with `+kl3_beta=... +kl3_data=...`, missing keys taking the defaults of the table):
 
-At each update (one generation), and independently for each of the parallel runs:
+| Key | Values (default) | Meaning |
+|---|---|---|
+| `beta` | $`\beta_j \ge 0`$ (term 1: `1`, term 2: `0`) | coefficient (initial value in adaptive mode); `0` disables the term |
+| `mode` | `fixed` (default), `adaptive` | adaptive: PPO-KL rule, one coefficient per run, doubled after an update whose measured $`\mathrm{KL}_j`$ exceeds 1.5 `target`, halved when it is below `target` / 1.5, clamped to [`beta_min`, `beta_max`] |
+| `target`, `beta_min`, `beta_max` | `0.01`, `0.01`, `1000` | parameters of the adaptive mode (KL per variable, nats) |
+| `data` | `pop` (term 1), `fresh` (term 2) | samples on which the KL is computed: the trained population, or `M` fresh samples of $`\pi_{\text{old}}`$ drawn at each update with the generation orders of the variant (`gen_order`: random $`\sigma`$ or identity $`\delta`$), not evaluated by the objective function |
+| `M` | `100` | number of fresh samples (`data=fresh`) |
+| `ctx` | `cross` (default), `gen`, `train` | contexts of the two models: $`\pi_{\text{old}}`$ is evaluated in the generation context $`c^G_k`$ of each sample and $`\pi_\theta`$ in `cross`: the training context $`c^T_k`$ ($`\sigma_T = \sigma_G`$ if `train_order=delta`, a new random order if `sigma`); `gen`: $`c^G_k`$; `train`: $`c^T_k`$, with $`\pi_{\text{old}}`$ also in $`c^T_k`$ |
+| `est` | `exact` (default), `k1` | `exact`: $`\mathrm{KL}\big(\pi_{\text{old}}(\cdot \mid c_k) \,\Vert\, \pi_\theta(\cdot \mid c'_k)\big)`$ per variable; `k1`: $`\log \pi_{\text{old}}(x_k \mid c^G_k) - \log \pi_\theta(x_k \mid c'_k)`$ (sample estimate of the sequence-level KL; `ctx` cross or gen only) |
 
-1. **Pool of samples, drawn once.** $`B = \lceil M/\lambda \rceil`$ chunks $`\mathcal{B}_1, \dots, \mathcal{B}_B`$ of $`\lambda`$ sequences each are generated by the old model, $`x^{(m)} \sim \pi_{\text{old}}(\cdot \mid \sigma^{(m)}_G)`$, each sequence with its own random generation order $`\sigma^{(m)}_G`$. That is $`B\lambda`$ sequences ($`= M`$ when $`M`$ is a multiple of $`\lambda`$). They are not evaluated by the objective function and stay fixed during the update.
-2. **Epochs $`e = 0, \dots, E-1`$.** Epoch $`e`$ uses only the chunk $`\mathcal{B}_e = \mathcal{B}_{(e \bmod B) + 1}`$ (cycling over the chunks) and a new random training order $`\sigma^{(m,e)}_T`$ for each of its sequences. The objective of the Adam step $`e`$ is
+All terms are means over (runs, individuals or samples, variables), so that $`\beta`$ keeps the scale of the original code. With `train_order=delta`, the three contexts coincide. Correspondence with the previous options (removed): `kl=full_cross` = `{pop, exact, cross}` (default), `full_gen` = `{pop, exact, gen}`, `full_train` = `{pop, exact, train}`, `k1_cross` = `{pop, k1, cross}` (`config_corrected`), `k1_gen` = `{pop, k1, gen}`, `beta`, `beta_mode`, `kl_target` = `kl1_beta`, `kl1_mode`, `kl1_target`; order distillation `distill_gamma` $`= \gamma`$, `distill_M` = a second term `kl2_beta=`$`\gamma`$ `kl2_data=fresh kl2_est=k1 kl2_ctx=cross kl2_M=...` (gradient identical, except that the pool now follows `gen_order` and, with `train_order=delta`, the context of $`\pi_\theta`$ is the generation order). `k1_train` and the reverse KLs were dropped. A single term `{pop, exact, cross}` reproduces the previous `full_cross` scores exactly (test `test_single_term_reproduces_original`).
+
+**Fresh samples** (`data=fresh`). Notation: $`\lambda`$ the population size (`lambda_`), $`n`$ the number of variables, $`E`$ the number of epochs (Adam steps) per update (`nb_train`), $`\pi_{\text{old}}`$ the model at the start of the update. At each update (one generation), and independently for each of the parallel runs:
+
+1. **Pool of samples, drawn once.** $`B = \lceil M/\lambda \rceil`$ chunks $`\mathcal{B}_1, \dots, \mathcal{B}_B`$ of $`\lambda`$ sequences each are generated by the old model, $`x^{(m)} \sim \pi_{\text{old}}(\cdot \mid \sigma^{(m)}_G)`$, with the generation orders of the variant. They are not evaluated and stay fixed during the update.
+2. **Epochs $`e = 0, \dots, E-1`$.** Epoch $`e`$ uses only the chunk $`\mathcal{B}_{(e \bmod B) + 1}`$ (cycling), with new random training orders for `ctx` cross / train when `train_order=sigma`. For the order distillation (`{fresh, k1, cross}`), the term of step $`e`$ is, up to a constant,
 
 ```math
-\mathcal{L}_e(\theta) \;=\; \text{surrogate}_e \;-\; \beta\,\text{KL}_e \;+\; \gamma\,\underbrace{\frac{1}{\lambda n}\sum_{m \in \mathcal{B}_e}\,\sum_{k=1}^{n} \log \pi_\theta\big(x^{(m)}_k \mid c^{T,e}_{mk}\big)}_{\text{mean over the }\lambda\text{ sequences of }\mathcal{B}_e\text{ and the }n\text{ variables}}
+-\beta_j\,\mathrm{KL}_j \;=\; \beta_j\,\frac{1}{\lambda n}\sum_{m \in \mathcal{B}_e}\,\sum_{k=1}^{n} \log \pi_\theta\big(x^{(m)}_k \mid c^{T,e}_{mk}\big) \;+\; \text{const}
 ```
-
-where $`c^{T,e}_{mk}`$ is the context of $`x^{(m)}_k`$ in $`\sigma^{(m,e)}_T`$. The surrogate and the KL are, in the same way, means over the $`\lambda`$ individuals of the population and the $`n`$ variables.
-
-Role of each quantity:
 
 | Quantity | Role |
 |---|---|
-| $`\gamma`$ | weight of the term, the only one that sets its strength relative to the surrogate and to $`\beta`$ |
-| $`M`$ | number of distinct samples per update. It does **not** change the weight of the term (each epoch averages over one chunk of $`\lambda`$ sequences, whatever $`M`$). It sets how often a sample is reused: $`E/B`$ times, i.e. $`E\lambda/M`$, each time with a different training order. Default $`M = 100`$ with $`E = 50`$, $`\lambda = 10`$: 10 chunks, each used 5 times. With $`M = E\lambda = 500`$, each sample is used once (no reuse), at the price of more sampling |
-| $`\lambda`$ | size of a chunk = number of distillation sequences per epoch (fixed to the population size) |
-| $`E`$ | number of chunks consumed per update (one per epoch) |
+| $`\beta_j`$ | weight of the term relative to the surrogate and to the other terms |
+| $`M`$ | number of distinct samples per update. It does **not** change the weight of the term (each epoch averages over one chunk of $`\lambda`$ sequences, whatever $`M`$). It sets how often a sample is reused: $`E\lambda/M`$ times. Default $`M = 100`$ with $`E = 50`$, $`\lambda = 10`$: 10 chunks, each used 5 times |
 
-In expectation over the samples and the orders, the term is maximal when, for every order $`\sigma_T`$, $`\pi_\theta(\cdot \mid \sigma_T) = \mathbb{E}_{\sigma_G}\big[\pi_{\text{old}}(\cdot \mid \sigma_G)\big]`$: it pushes the generator towards an order-invariant model that reproduces what $`\pi_{\text{old}}`$ generates on average over the orders. Reusing samples ($`M < E\lambda`$) adds variance and a risk of fitting the pool, not a change of target. It is the sequence-level `k1_cross` used as a distillation term, with two differences from the `k1_*` KL variants: it is estimated on samples other than the evaluated population (so the advantages $`A_i`$ are not shifted), and it has its own weight $`\gamma`$, distinct from $`\beta`$. With $`\gamma = 0`$ the code is exactly the previous one (same scores).
+In expectation, the distillation term `{fresh, k1, cross}` with `gen_order=train_order=sigma` is maximal when, for every order $`\sigma_T`$, $`\pi_\theta(\cdot \mid \sigma_T) = \mathbb{E}_{\sigma_G}\big[\pi_{\text{old}}(\cdot \mid \sigma_G)\big]`$: it pushes the generator towards an order-invariant model that reproduces what $`\pi_{\text{old}}`$ generates on average over the orders. Unlike a term on the population, it does not shift the advantages $`A_i`$. Cost per update: generating the pool ($`B \times n`$ sequential steps) and one more forward/backward pass per epoch and per fresh term (a run takes about twice as long on a V100 with NK $`n = 256`$, `M = 100`).
 
-Cost per update: generating the pool ($`B`$ times the generation of the population, i.e. $`B \times n`$ sequential steps) and one more forward/backward pass per epoch. On a V100 with NK $`n = 256`$ (`config_base`), a run takes about twice as long with $`\gamma > 0`$ and $`M = 100`$.
+### Model diagnostics (optional, off by default)
 
 **Diagnostics** (`diagnostics: true`, hydra `main.py` only). Extra columns in `curve.csv` (list `DIAG_COLS` of `utils/result_logger.py`), computed at each log point (every `log_every` evaluations, i.e. every `log_every / lambda_` generations) and averaged over the runs. The random generator state is saved and restored, so the runs are unchanged (same scores with or without diagnostics). Cost: about $`11 \times n`$ extra sequential generation steps per log point.
 
@@ -96,10 +100,12 @@ Cost per update: generating the pool ($`B`$ times the generation of the populati
 |---|---|
 | `dLL_gen_elite`, `dLL_gen_rest` | mean change of $`\log \pi(x_k \mid c^G_k)`$ over the variables and the elites / the other individuals |
 | `dLL_fresh_elite`, `dLL_fresh_rest` | same in the contexts of $`\sigma_F`$ (transfer of the update to an unseen order) |
-| `kl_cross`, `kl_train`, `kl_cross_rev`, `kl_train_rev` | the 4 exact KLs of the loss between $`\pi_{\text{old}}`$ and $`\pi_\theta`$ (mean per variable), with training contexts $`\sigma_T = \sigma_F`$ (`train_order=sigma`) or $`\sigma_G`$ (`delta`): $`\mathrm{KL}(\pi_{\text{old}}^G \Vert \pi_\theta^T)`$, $`\mathrm{KL}(\pi_{\text{old}}^T \Vert \pi_\theta^T)`$ and their reverses |
+| `kl_cross`, `kl_gen`, `kl_train` | exact KLs between $`\pi_{\text{old}}`$ and the updated $`\pi_\theta`$ on the population (mean per variable), with training contexts $`\sigma_T = \sigma_F`$ (`train_order=sigma`) or $`\sigma_G`$ (`delta`): $`\mathrm{KL}(\pi_{\text{old}}^G \Vert \pi_\theta^T)`$, $`\mathrm{KL}(\pi_{\text{old}}^G \Vert \pi_\theta^G)`$, $`\mathrm{KL}(\pi_{\text{old}}^T \Vert \pi_\theta^T)`$ |
+| `beta1`, `kl1`, `beta2`, `kl2`, `beta3`, `kl3` | for each active KL term $`j`$ (up to 3 logged): its coefficient after the update (mean over the runs) and the exact KL of the update on its data (first chunk for `fresh`) and in its context (the quantity compared with `target` in adaptive mode, exact even for a `k1` term) |
 
 ```
-python main.py adv=ties surrogate=ratio_train kl=full_train distill_gamma=1.0 distill_M=100 diagnostics=true
+python main.py adv=ties surrogate=ratio_train kl1_ctx=train kl2_beta=1.0 kl2_est=k1 kl2_M=100 diagnostics=true
+python main.py adv=ties surrogate=ratio_train kl1_mode=adaptive kl1_target=0.003 diagnostics=true   # adaptive beta
 ```
 
 Command lines of the comparison experiments are generated by `scripts/make_grid.py` (see its docstring), e.g.
@@ -118,11 +124,11 @@ Same workflow as `launcher.sh` in rl_adaptive_adversary (branch sylvain). Extra 
 **One run.** `main.py` is the hydra entry point. The defaults are in `configs/config_base.yaml`; every key can be overridden on the command line:
 
 ```
-python main.py type_problem=QUBO dim=128 type_instance=0 adv=ties surrogate=ratio_train kl=k1_cross seed=3
+python main.py type_problem=QUBO dim=128 type_instance=0 adv=ties surrogate=ratio_train kl1_est=k1 seed=3
 python main.py --config-name=config_paper_standard          # variant yaml: defaults: [config_base, _self_]
 ```
 
-Variant yamls: `config_corrected` (ties, ratio_train, k1_cross), `config_paper_standard` (one network per variable, 2 x 20 Tanh, `numberHiddenLayersG: 1`, as the default of the paper's code; combine with `train_hidden=input` to freeze the 20→20 layer as that code does), `config_paper_code` (closest to the paper's code for binary problems: `config_paper_standard` + `train_hidden=input`, `input_encoding=paper`, `binary_output=sigmoid`), `config_paper_share` (share-params variant of the paper: one shared MLP, 2 x 100 Tanh, whatever N; `config_base` uses instead the code's adaptive depth `int(max(0, log2(N) + max_card - 8))` + 1 hidden layers and relu), `config_debug` (2 instances x 2 restarts, 500 evaluations, CPU). `device: auto` uses `cuda:0` if available, else the CPU.
+Variant yamls: `config_corrected` (ties, ratio_train, `kl1_est=k1`), `config_paper_standard` (one network per variable, 2 x 20 Tanh, `numberHiddenLayersG: 1`, as the default of the paper's code; combine with `train_hidden=input` to freeze the 20→20 layer as that code does), `config_paper_code` (closest to the paper's code for binary problems: `config_paper_standard` + `train_hidden=input`, `input_encoding=paper`, `binary_output=sigmoid`), `config_paper_share` (share-params variant of the paper: one shared MLP, 2 x 100 Tanh, whatever N; `config_base` uses instead the code's adaptive depth `int(max(0, log2(N) + max_card - 8))` + 1 hidden layers and relu), `config_debug` (2 instances x 2 restarts, 500 evaluations, CPU). `device: auto` uses `cuda:0` if available, else the CPU.
 
 Each run writes in `savedir = results/<job>/`:
 
@@ -133,7 +139,7 @@ Each run writes in `savedir = results/<job>/`:
 | `final_scores.csv` | best score of each run: `instance, restart, score` |
 | `summary.yaml` | final statistics, runtime, direction (`max` for NK/NK3 fitness, `min` for QUBO energy) |
 
-Options `distill_gamma`, `distill_M` and `diagnostics`: see *Order distillation and model diagnostics* above.
+KL terms `kl<j>_*`: see *KL terms* above; `diagnostics`: see *Diagnostics* above.
 
 Scores are in the natural scale of the problem: NK fitness (higher is better), QUBO energy x^T Q x (lower is better). `main_rl_eda.py` still works as before (same txt files).
 
@@ -144,7 +150,7 @@ parametres[seed]="0;1;2"                                   # ';' -> cartesian pr
 parametres[type_problem:dim:type_instance]="NK:256:4;QUBO:128:0"   # ':' -> coupled keys
 ```
 
-In `grids/`: `param_grid.sh` (default, small example), `param_grid_debug.sh` (pipeline test), and `param_grid_orders.sh`, `param_grid_core.sh` (29 variants x 2 problems x 3 seeds), `param_grid_full.sh` (132 variants x 2 x 3), `param_grid_fig2.sh` (132 variants on NK n=256 K=4, one seed: Fig. 2 of the paper, to run with `--config config_paper_standard`) generated by `python scripts/make_grid.py --stage <stage> --problems ... --seeds ... --param_grid <file>`, and `param_grid_fig2_paper.sh` (written by hand: Fig. 2 with the paper architecture, `--config config_paper_standard`, `adv=ties`, exact KLs `full_*` only, `train_hidden` in true / false / input: 66 jobs), `param_grid_paper_code.sh` (written by hand: paper variant `ratio_gen` + `full_cross`, `adv=ties`, 4 orders x `train_hidden` x `input_encoding` x `binary_output`, `--config config_paper_standard`: 48 jobs), `param_grid_diag.sh` (written by hand: `full_cross` vs `full_train` with `diagnostics=true`, `ratio_train`, `adv=ties`, every order, shared network of `config_base`: 6 jobs), `param_grid_diag_frozen.sh` (same as `param_grid_diag.sh` with `train_hidden=false`: 6 jobs), `param_grid_diag2.sh` (written by hand: all the diagnostics, `ratio_train`, `adv=ties`, shared network / one network per variable (paper's standard version, 2 x 20 Tanh) x `train_hidden` true / false / input x (sigma,sigma) and (delta,sigma) with `full_cross`, `full_train`, `full_cross_rev`, `full_train_rev` + (sigma,delta) and (delta,delta): 60 jobs), `param_grid_distill.sh` (written by hand: order distillation with `distill_gamma` in 0 / 0.3 / 1 / 3 and diagnostics, 3 (surrogate, kl) pairs, (sigma,sigma), `adv=ties`, NK n=256 K=4: 12 jobs).
+In `grids/`: `param_grid.sh` (default, small example), `param_grid_debug.sh` (pipeline test), and `param_grid_orders.sh`, `param_grid_core.sh` (26 variants x 2 problems x 3 seeds), `param_grid_full.sh` (114 variants x 2 x 3), `param_grid_fig2.sh` (114 variants on NK n=256 K=4, one seed: Fig. 2 of the paper, to run with `--config config_paper_standard`) generated by `python scripts/make_grid.py --stage <stage> --problems ... --seeds ... --param_grid <file>`, and `param_grid_fig2_paper.sh` (written by hand: Fig. 2 with the paper architecture, `--config config_paper_standard`, `adv=ties`, exact KL `kl1_est=exact` in the 3 contexts only, `train_hidden` in true / false / input: 66 jobs), `param_grid_paper_code.sh` (written by hand: paper variant `ratio_gen` + exact KL in the cross context, `adv=ties`, 4 orders x `train_hidden` x `input_encoding` x `binary_output`, `--config config_paper_standard`: 48 jobs), `param_grid_diag.sh` (written by hand: `kl1_ctx` cross vs train with `diagnostics=true`, `ratio_train`, `adv=ties`, every order, shared network of `config_base`: 6 jobs), `param_grid_diag_frozen.sh` (same as `param_grid_diag.sh` with `train_hidden=false`: 6 jobs), `param_grid_diag2.sh` (written by hand: all the diagnostics, `ratio_train`, `adv=ties`, shared network / one network per variable (paper's standard version, 2 x 20 Tanh) x `train_hidden` true / false / input x (sigma,sigma) and (delta,sigma) with `kl1_ctx` cross / train + (sigma,delta) and (delta,delta): 36 jobs; the runs of Dec. 2026 also had the removed reverse KLs), `param_grid_distill.sh` (written by hand: order distillation, term `kl2` = `{fresh, k1, cross}` with `kl2_beta` in 0 / 0.3 / 1 / 3 and diagnostics, 3 (surrogate, `kl1_ctx`) pairs, (sigma,sigma), `adv=ties`, NK n=256 K=4: 12 jobs), `param_grid_beta_adapt.sh` (written by hand: one network per variable, `train_hidden` true / input / false x 6 order / `kl1_ctx` configurations x adaptive `kl1_target` in 0.001 / 0.003 / 0.01 / 0.03: 72 jobs), `param_grid_distill_pervar.sh` (same architectures and configurations with the distillation term `kl2` = `{fresh, k1, cross}`, `kl2_beta` in 0.3 / 1 / 3: 54 jobs).
 
 ```
 bash launcher.sh <nom_xps> [--local [--nb_parallel 4]] [--dev] [--gputype v100|a100|h100] [--cpu] [--hacienda]
@@ -161,31 +167,31 @@ On Jean Zay: `python -m venv $WORK/envs/rl_eda` with the requirements (the job l
 ```
 python summarize_allres.py <racine>/xp/<nom_xps>
 python summarize_res.py --dir <xp dir> --resfile curve --col-names "mean;q90" --group-stats "config;seed" \
-       --divide-stats "type_problem;dim;type_instance" --legend-based-on "adv;surrogate;kl"
+       --divide-stats "type_problem;dim;type_instance" --legend-based-on "adv;surrogate;kl1_est;kl1_ctx"
 ```
 
 One summary per problem (`--divide-stats`); jobs that differ only by the keys of `--group-stats` are grouped (mean, var, min, max over the jobs at each step). Outputs in `<xp dir>/summaries/curve/...`: per-group csv, `all_groups.csv`, `final_table.csv` (last step of each group, sorted according to the score direction), and pdf curves (copies in `summaries/recent_curves/`).
 
-**Figure 2 of the paper** (score and Hamming distance to the best solution, one curve per order configuration, one figure per combination of `adv`, `surrogate`, `kl`; configurations merged when sigma_T = sigma_G are read from their canonical job; seeds pooled):
+**Figure 2 of the paper** (score and Hamming distance to the best solution, one curve per order configuration, one figure per combination of `adv`, `surrogate`, `kl1_est`, `kl1_ctx`; configurations merged when sigma_T = sigma_G are read from their canonical job; seeds pooled):
 
 ```
 python scripts/plot_fig2.py <xp dir>                                              # -> <xp dir>/summaries/fig2/
-python scripts/plot_fig2.py <xp dir> --fix adv=ties surrogate=ratio_train kl=k1_cross
+python scripts/plot_fig2.py <xp dir> --fix adv=ties surrogate=ratio_train kl1_est=k1 kl1_ctx=cross
 python scripts/plot_fig2.py <xp dir> --vary adv --fix gen_order=sigma train_order=sigma   # other comparisons
 ```
 
-**Order distillation** (one row per (`surrogate`, `kl`), one curve per `distill_gamma`; columns: score, Hamming distance to the best solution, `order_kl`, `ctx_tv`; jobs with the same values, e.g. several seeds, averaged):
+**Order distillation** (one row per (`surrogate`, `kl1_ctx`), one curve per `kl2_beta`; columns: score, Hamming distance to the best solution, `order_kl`, `ctx_tv`; jobs with the same values, e.g. several seeds, averaged):
 
 ```
 python scripts/plot_distill.py <xp dir>                                           # -> <xp dir>/summaries/distill/
-python scripts/plot_distill.py <xp dir> --vary distill_M --fix distill_gamma=1
-python scripts/plot_distill.py <xp dir> --vary kl --rows adv --fix surrogate=ratio_gen   # any key of the config
+python scripts/plot_distill.py <xp dir> --vary kl2_M --fix kl2_beta=1
+python scripts/plot_distill.py <xp dir> --vary kl1_ctx --rows adv --fix surrogate=ratio_gen   # any key of the config
 ```
 
 **Cancel jobs** whose configuration matches given values:
 
 ```
-python cancel_jobs_as.py --dir <xp dir> --job <array id> --key_vals '[adv=old;kl=full_cross],[seed=2]'
+python cancel_jobs_as.py --dir <xp dir> --job <array id> --key_vals '[adv=old;kl1_est=exact],[seed=2]'
 python cancel_jobs_as.py --dir <xp dir> --job <array id> --id 12 --features "seed"   # same config as task 12, any seed
 ```
 

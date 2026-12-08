@@ -7,4 +7,4 @@ declare -A parametres
 
 parametres[type_problem:dim:type_instance]="NK:256:4"
 parametres[seed]="0"
-parametres[gen_order:train_order:adv:surrogate:kl]="delta:delta:old:ratio_gen:full_cross;delta:delta:ties:ratio_gen:k1_cross;sigma:delta:old:ratio_gen:full_cross;sigma:delta:ties:ratio_gen:k1_cross;delta:sigma:old:ratio_gen:full_cross;delta:sigma:ties:ratio_train:k1_cross;sigma:sigma:old:ratio_gen:full_cross;sigma:sigma:ties:ratio_train:k1_cross"
+parametres[gen_order:train_order:adv:surrogate:kl1_est:kl1_ctx]="delta:delta:old:ratio_gen:exact:cross;delta:delta:ties:ratio_gen:k1:cross;sigma:delta:old:ratio_gen:exact:cross;sigma:delta:ties:ratio_gen:k1:cross;delta:sigma:old:ratio_gen:exact:cross;delta:sigma:ties:ratio_train:k1:cross;sigma:sigma:old:ratio_gen:exact:cross;sigma:sigma:ties:ratio_train:k1:cross"

@@ -5,4 +5,4 @@ defaults:
 
 adv: ties
 surrogate: ratio_train
-kl: k1_cross
+kl1_est: k1                      # sequence-level KL (k1) on the population, cross context

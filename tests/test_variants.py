@@ -12,14 +12,14 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from eda_strategies.RL_EDA import RL_EDA, GEN_ORDERS, TRAIN_ORDERS, ADVANTAGES, SURROGATES, KLS
+from eda_strategies.RL_EDA import RL_EDA, GEN_ORDERS, TRAIN_ORDERS, ADVANTAGES, SURROGATES, KL_CTX
 from environment.nk import getTensorInstances_NK, get_Score_trajectoriesNK_cuda
 
 DEVICE = "cpu"
 
 
 def make_strategy(N=8, lambda_=6, **kw):
-    s = RL_EDA(N, lambda_, 1.0, DEVICE, 0, 16, 2, 0.001, 0.001, [2] * N, "relu", **kw)
+    s = RL_EDA(N, lambda_, DEVICE, 0, 16, 2, 0.001, 0.001, [2] * N, "relu", **kw)
     s.reset_learned_parameters(3)
     return s
 
@@ -65,7 +65,7 @@ def test_train_hidden():
     n_params = {}
     for th in (True, False, "input", "false"):
         for sp in (True, False):
-            s = RL_EDA(8, 6, 1.0, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "relu", train_hidden=th, share_params=sp)
+            s = RL_EDA(8, 6, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "relu", train_hidden=th, share_params=sp)
             s.reset_learned_parameters(3)
             n_params[(th, sp)] = len(list(s.generator.parameters()))
     # output layer only (weight + bias) / input + output / input + 1 hidden + output layers
@@ -80,7 +80,7 @@ def test_generation_training_consistency():
     with the generation masks (both forward paths of the generator), with and without shared parameters."""
     for share in (True, False):
         torch.manual_seed(0)
-        s = RL_EDA(8, 6, 1.0, DEVICE, 1, 16, 2, 0.001, 0.001, [3] * 8, "Tanh", share_params=share)
+        s = RL_EDA(8, 6, DEVICE, 1, 16, 2, 0.001, 0.001, [3] * 8, "Tanh", share_params=share)
         s.reset_learned_parameters(3)
         with torch.no_grad():
             pop = torch.zeros((3, 6, 8))
@@ -105,7 +105,7 @@ def test_binary_encodings():
     probabilities sum to 1, generation and training paths agree, input sizes are n (paper) or 2n (onehot)."""
     for enc, out, share in itertools.product(("onehot", "paper"), ("softmax", "sigmoid"), (True, False)):
         torch.manual_seed(0)
-        s = RL_EDA(8, 6, 1.0, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "Tanh", share_params=share,
+        s = RL_EDA(8, 6, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "Tanh", share_params=share,
                    train_hidden="input", input_encoding=enc, binary_output=out)
         s.reset_learned_parameters(3)
         w_in = s.generator.list_input_layer[0].weight
@@ -160,7 +160,9 @@ def test_model_diagnostics():
     import math
     from utils.result_logger import DIAG_COLS
     for share in (True, False):
-        s = RL_EDA(8, 6, 1.0, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "Tanh", share_params=share, diagnostics=True)
+        terms = [dict(), dict(beta=0.5, data="fresh", M=8, est="k1"), dict(data="fresh", M=4, ctx="train", mode="adaptive")]
+        s = RL_EDA(8, 6, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "Tanh", share_params=share, diagnostics=True,
+                   kl_terms=terms)
         s.reset_learned_parameters(3)
         best = torch.randint(0, 2, (3, 8)).float().to(DEVICE)
         d = s.order_diagnostics(best=best)
@@ -182,17 +184,100 @@ def test_model_diagnostics():
     print("model diagnostics: OK")
 
 
+def reference_full_cross_update(s, solutions, scores):
+    """Update of the original code (surrogate ratio_gen, exact KL in the cross context, beta = 1), written out."""
+    sorted_scores, idx = torch.sort(scores, dim=1)
+    pop = solutions.squeeze(3).gather(1, idx.unsqueeze(2).repeat(1, 1, s.N))
+    mask_gen = s.mask_gen.gather(1, idx.unsqueeze(2).unsqueeze(3).repeat(1, 1, s.N, s.N))
+    adv = s.compute_advantages(sorted_scores)
+    opt = torch.optim.Adam(list(s.generator.parameters()), lr=s.learning_rate, maximize=True)
+    tgt = pop.unsqueeze(3).long()
+    with torch.no_grad():
+        P = s.clip_probas(s.generator(pop, mask_gen))
+        pa = P.gather(3, tgt).squeeze(3)
+    for _ in range(s.nb_train):
+        opt.zero_grad()
+        _, train_mask = s.orderGenerator.get_order()
+        Q = s.clip_probas(s.generator(pop, train_mask))
+        qa = Q.gather(3, tgt).squeeze(3)
+        kl = torch.distributions.kl_divergence(torch.distributions.Categorical(probs=P),
+                                               torch.distributions.Categorical(probs=Q))
+        loss = torch.mean(qa / pa * adv.unsqueeze(2)) - 1.0 * kl.mean()
+        loss.backward()
+        opt.step()
+
+
+def params(s):
+    return torch.cat([p.detach().flatten() for p in s.generator.parameters()])
+
+
+def test_single_term_reproduces_original():
+    # one term {pop, exact, cross, beta 1 fixed} = update of the original code (full_cross), bit for bit
+    import copy
+    for share in (True, False):
+        torch.manual_seed(0)
+        s = RL_EDA(8, 6, DEVICE, 1, 16, 5, 0.001, 0.01, [2] * 8, "Tanh", share_params=share,
+                   kl_terms=[dict(beta=1, data="pop", est="exact", ctx="cross")])
+        s.reset_learned_parameters(3)
+        sol, sc = s.sample_solutions(), torch.rand(3, 6)
+        ref = copy.deepcopy(s)
+        state = torch.get_rng_state()
+        s.updateDistribution(sol, sc)
+        torch.set_rng_state(state)
+        reference_full_cross_update(ref, sol, sc)
+        assert torch.equal(params(s), params(ref)), (params(s) - params(ref)).abs().max()
+    print("single KL term {pop, exact, cross} = original update: OK")
+
+
+def test_contexts_coincide_with_train_delta():
+    # train_order=delta: sigma_T = sigma_G, so the contexts cross, gen and train give the same update
+    out = {}
+    for est, ctx in (("exact", "cross"), ("exact", "gen"), ("exact", "train"), ("k1", "cross"), ("k1", "gen")):
+        torch.manual_seed(0)
+        s = make_strategy(N=8, lambda_=6, train_order="delta", surrogate="ratio_train",
+                          kl_terms=[dict(est=est, ctx=ctx), dict(data="fresh", M=12, est=est, ctx=ctx)])
+        s.updateDistribution(s.sample_solutions(), torch.rand(3, 6))
+        out[(est, ctx)] = params(s)
+    for (est, ctx), p in out.items():
+        assert torch.allclose(p, out[(est, "cross")], atol=1e-5), (est, ctx)
+    print("train_order=delta: KL contexts cross = gen = train: OK")
+
+
+def test_kl_term_checks():
+    for bad in (dict(est="k1", ctx="train"), dict(ctx="same"), dict(data="pool"), dict(gamma=1.0), dict(M=0)):
+        try:
+            make_strategy(kl_terms=[bad])
+        except AssertionError:
+            continue
+        raise AssertionError("KL term %s not rejected" % bad)
+    s = make_strategy(kl_terms=[dict(), dict(beta=0, data="fresh")])
+    assert [j for j, _ in s.kl_terms] == [1]          # beta = 0: term disabled
+    from experiment import kl_terms_from_params, is_param
+    assert is_param("kl3_ctx") and not is_param("kl3_foo") and not is_param("kl")
+    terms = kl_terms_from_params(dict(kl1_beta=2.0, kl2_data="fresh", kl3_est="k1"))
+    assert [t["beta"] for t in terms] == [2.0, 1.0, 1.0] and terms[1]["data"] == "fresh" and terms[2]["est"] == "k1"
+    try:
+        kl_terms_from_params(dict(kl1_beta=1.0, kl3_beta=1.0))
+        raise RuntimeError("gap in the KL term numbers not rejected")
+    except ValueError:
+        pass
+    print("KL term checks: OK")
+
+
 def test_adaptive_beta():
-    # PPO-KL rule per run: tiny target -> beta doubled, huge target -> halved, clamped; fixed mode untouched
-    for kl in ("full_cross", "full_train"):
-        for target, expected in ((1e-9, 2.0), (1e3, 0.5)):
-            s = make_strategy(N=8, lambda_=6, kl=kl, beta_mode="adaptive", kl_target=target)
-            s.updateDistribution(s.sample_solutions(), torch.rand(3, 6).to(DEVICE))
-            assert np.allclose(s.current_beta(), expected), (kl, target, s.current_beta())
-    s = make_strategy(N=8, lambda_=6, kl="full_cross", beta_mode="adaptive", kl_target=1e-9, beta_max=1.5)
+    # PPO-KL rule per run and per term: tiny target -> beta doubled, huge target -> halved, clamped; fixed terms untouched
+    for data, ctx in itertools.product(("pop", "fresh"), KL_CTX):
+        s = make_strategy(N=8, lambda_=6, kl_terms=[
+            dict(data=data, ctx=ctx, mode="adaptive", target=1e-9),
+            dict(beta=0.3, data="fresh", M=6, est="k1"),
+            dict(data=data, ctx=ctx, mode="adaptive", target=1e3, beta=2.0)])
+        s.updateDistribution(s.sample_solutions(), torch.rand(3, 6).to(DEVICE))
+        assert np.allclose(s.current_beta(1), 2.0) and np.allclose(s.current_beta(2), 0.3) \
+            and np.allclose(s.current_beta(3), 1.0), (data, ctx, s.beta_runs)
+    s = make_strategy(N=8, lambda_=6, kl_terms=[dict(mode="adaptive", target=1e-9, beta_max=1.5)])
     s.updateDistribution(s.sample_solutions(), torch.rand(3, 6).to(DEVICE))
-    assert np.allclose(s.current_beta(), 1.5)
-    print("adaptive beta: OK")
+    assert np.allclose(s.current_beta(1), 1.5)
+    print("adaptive beta (per term): OK")
 
 
 def smoke_all_combinations(budget=100, nb_train=2):
@@ -202,14 +287,19 @@ def smoke_all_combinations(budget=100, nb_train=2):
     nb_instances, nb_restarts = 1, 2
     vectorIndex_th = torch.tensor([D ** (K - i) for i in range(K + 1)], dtype=torch.float32)
     locus, contrib, _ = getTensorInstances_NK("instances/nk/%d/%d/" % (N, K), nb_instances, nb_restarts, lambda_, N, D, K, DEVICE)
+    term_sets = [[dict(est="exact", ctx=c)] for c in KL_CTX] + [[dict(est="k1", ctx=c)] for c in ("cross", "gen")] \
+        + [[dict(), dict(beta=0.5, data="fresh", M=15, est=e, ctx=c)] for e, c in (("exact", "cross"), ("exact", "gen"),
+                                                                                   ("k1", "cross"), ("k1", "gen"))] \
+        + [[dict(mode="adaptive"), dict(data="fresh", ctx="train", mode="adaptive", target=0.003)]]
     n = 0
-    for g, t, a, su, kl, share in itertools.product(GEN_ORDERS, TRAIN_ORDERS, ADVANTAGES, SURROGATES, KLS, (True, False)):
+    for g, t, a, su, terms, share in itertools.product(GEN_ORDERS, TRAIN_ORDERS, ADVANTAGES, SURROGATES, term_sets,
+                                                        (True, False)):
         torch.manual_seed(0)
-        s = RL_EDA(N, lambda_, 1.0, DEVICE, 0, 16, nb_train, 0.001, 0.001, [D] * N, "relu",
-                   gen_order=g, train_order=t, adv=a, surrogate=su, kl=kl, share_params=share)
+        s = RL_EDA(N, lambda_, DEVICE, 0, 16, nb_train, 0.001, 0.001, [D] * N, "relu",
+                   gen_order=g, train_order=t, adv=a, surrogate=su, kl_terms=terms, share_params=share)
         scores = get_Score_trajectoriesNK_cuda(s, N, K, D, nb_instances, nb_restarts, budget, lambda_,
                                                vectorIndex_th, locus, contrib, DEVICE, False, tmp)
-        assert all(math.isfinite(float(x)) for x in scores), (g, t, a, su, kl, scores)
+        assert all(math.isfinite(float(x)) for x in scores), (g, t, a, su, terms, scores)
         n += 1
     print("smoke test: %d combinations OK" % n)
 
@@ -222,5 +312,8 @@ if __name__ == "__main__":
     test_generation_training_consistency()
     test_ratio_train_is_one_at_start()
     test_model_diagnostics()
+    test_single_term_reproduces_original()
+    test_contexts_coincide_with_train_delta()
+    test_kl_term_checks()
     test_adaptive_beta()
     smoke_all_combinations()

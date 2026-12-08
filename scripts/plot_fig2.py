@@ -2,8 +2,8 @@
 one curve per order configuration (gen_order, train_order), for each combination of the other variant keys.
 
     python scripts/plot_fig2.py $WORK/rl_eda/xp/fig2_noshare
-    python scripts/plot_fig2.py <xp dir> --fix adv=ties surrogate=ratio_train kl=k1_cross      # a single figure
-    python scripts/plot_fig2.py <xp dir> --vary adv --fix gen_order=sigma train_order=sigma surrogate=log kl=k1_cross
+    python scripts/plot_fig2.py <xp dir> --fix adv=ties surrogate=ratio_train kl1_est=k1 kl1_ctx=cross   # a single figure
+    python scripts/plot_fig2.py <xp dir> --vary adv --fix gen_order=sigma train_order=sigma surrogate=log kl1_est=k1
 
 --vary KEYS   keys giving one curve per value (default gen_order,train_order)
 --fix K=V     fixed values (filter)
@@ -15,7 +15,8 @@ standard deviation over the runs (pooled over the jobs of a curve, e.g. several 
 runs of the mean distance between the individuals of the population and the best-so-far solution, band = +- the
 within-population standard deviation (columns dist_mean, dist_std of curve.csv). As in the paper, when
 train_order = delta the configurations equal for sigma_T = sigma_G are merged (see scripts/make_grid.py: canonical),
-so e.g. (sigma,delta) with surrogate=ratio_train is read from the job run with surrogate=ratio_gen.
+so e.g. (sigma,delta) with surrogate=ratio_train is read from the job run with surrogate=ratio_gen. Jobs run before the
+KL terms (keys kl, beta, distill_gamma, ...) are read with the current keys (make_grid.upgrade_conf).
 
 Outputs in <xp dir>/summaries/fig2/: one figure per combination (png by default) and fig2_final.csv (last point of
 every curve).
@@ -35,11 +36,12 @@ import pandas as pd  # noqa: E402
 import yaml  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from make_grid import canonical  # noqa: E402
+from make_grid import canonical, upgrade_conf  # noqa: E402
 
-VARIANT_KEYS = ["gen_order", "train_order", "adv", "surrogate", "kl"]
+VARIANT_KEYS = ["gen_order", "train_order", "adv", "surrogate", "kl1_est", "kl1_ctx"]
 PROBLEM_KEYS = ["type_problem", "dim", "type_instance"]
-OTHER_KEYS = ["share_params", "train_hidden", "beta", "nb_train", "learning_rate", "lambda_", "nh", "activation",
+OTHER_KEYS = ["share_params", "train_hidden", "kl1_data", "kl1_beta", "kl1_mode", "kl1_target", "kl2_beta",
+              "kl2_data", "kl2_est", "kl2_ctx", "kl2_M", "nb_train", "learning_rate", "lambda_", "nh", "activation",
               "numberHiddenLayersG", "type_strategy", "budget"]
 SYMB = {"sigma": "σ", "delta": "δ"}
 # Okabe-Ito (colour-vision safe); same colours as the paper for (s,s) green, (d,s) blue, (s,d) yellow-orange
@@ -60,7 +62,7 @@ def load_jobs(xp):
         if not os.path.exists(conf_f):
             continue
         with open(conf_f) as f:
-            conf = yaml.safe_load(f)
+            conf = upgrade_conf(yaml.safe_load(f))
         direction = "max"
         if os.path.exists(sum_f):
             with open(sum_f) as f:

@@ -23,9 +23,10 @@ STEP_NAME = "evals"
 GROUP_STATS = "config;seed"         # aggregated keys: one group = jobs differing only by these keys
 DIVIDE_STATS = "type_problem;dim;type_instance"   # one summary directory per value of these keys (if in configs.csv)
 # keys of configs.csv shown in the legends (only those present in configs.csv are used)
-LEGEND_BASED_ON = ["gen_order", "train_order", "adv", "surrogate", "kl", "share_params", "train_hidden", "beta",
+LEGEND_BASED_ON = ["gen_order", "train_order", "adv", "surrogate", "kl1_est", "kl1_ctx", "kl1_data", "kl1_beta",
+                   "kl1_mode", "kl1_target", "kl2_beta", "kl2_data", "kl2_est", "kl2_ctx", "kl2_M", "share_params", "train_hidden",
                    "nb_train", "learning_rate", "lambda_", "nh", "activation", "numberHiddenLayersG", "type_strategy"]
-EXCLUDE_FROM_CURVES = None          # e.g. "[adv=old;kl=full_cross],[seed=2]"
+EXCLUDE_FROM_CURVES = None          # e.g. "[adv=old;kl1_est=exact],[seed=2]"
 
 p = argparse.ArgumentParser()
 p.add_argument("dir", help="xp directory (containing configs.csv and results/)")

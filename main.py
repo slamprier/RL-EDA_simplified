@@ -19,7 +19,7 @@ import numpy as np
 import torch
 from omegaconf import DictConfig, OmegaConf, open_dict
 
-from experiment import DEFAULTS, SCORE_DIRECTION, run_experiment
+from experiment import SCORE_DIRECTION, is_param, run_experiment
 from utils.result_logger import CurveLogger
 
 warnings.filterwarnings("ignore")
@@ -57,7 +57,7 @@ def main(cfg: DictConfig):
     OmegaConf.save(cfg, os.path.join(savedir, "setter_conf.yaml"))
     print(OmegaConf.to_yaml(cfg))
 
-    params = {k: cfg[k] for k in DEFAULTS if k in cfg}
+    params = {k: cfg[k] for k in cfg if is_param(k)}
     logger = CurveLogger(savedir, cfg.nb_instances_test, cfg.nb_restarts, SCORE_DIRECTION[cfg.type_problem])
     name_file = os.path.join(savedir, "legacy_results.txt") if cfg.write_txt else None
 
