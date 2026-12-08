@@ -35,6 +35,9 @@ type_strategy: RL-EDA            # RL-EDA, UMDA, PBIL
 lambda_: 10                      # population size
 nb_train: 50                     # epochs E per generation
 learning_rate: 0.001
+optimizer: adam                  # adam: new Adam at each update (moments reset, paper) | adam_keep: Adam kept across
+                                 # the updates | sgd: plain SGD (step proportional to the gradient; loss x number of runs)
+momentum: 0.0                    # momentum of optimizer=sgd
 epsilon: 0.001                   # probability threshold
 mu: 3                            # UMDA / PBIL
 rho: 0.1                         # PBIL

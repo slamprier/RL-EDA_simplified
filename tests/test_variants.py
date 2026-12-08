@@ -184,6 +184,32 @@ def test_model_diagnostics():
     print("model diagnostics: OK")
 
 
+def test_optimizers():
+    # adam_keep: one optimizer kept across the updates (its step count accumulates); sgd with lr = 0: no change;
+    # sgd: the step is proportional to the gradient, so a larger beta (KL gradient pulling back) gives a smaller move (lr small enough: lr x beta x KL curvature < 2)
+    s = RL_EDA(8, 6, DEVICE, 1, 16, 3, 0.001, 0.01, [2] * 8, "Tanh", optimizer="adam_keep")
+    s.reset_learned_parameters(3)
+    for _ in range(2):
+        s.updateDistribution(s.sample_solutions(), torch.rand(3, 6))
+    steps = [st["step"] for st in s.kept_optimizer.state.values()]
+    assert steps and all(float(x) == 6 for x in steps), steps
+    s = RL_EDA(8, 6, DEVICE, 1, 16, 3, 0.001, 0.0, [2] * 8, "Tanh", optimizer="sgd")
+    s.reset_learned_parameters(3)
+    p0 = params(s).clone()
+    s.updateDistribution(s.sample_solutions(), torch.rand(3, 6))
+    assert torch.equal(p0, params(s))
+    moves = []
+    for beta in (0.1, 10.0):
+        torch.manual_seed(0)
+        s = RL_EDA(8, 6, DEVICE, 1, 16, 20, 0.001, 1.0, [2] * 8, "Tanh", optimizer="sgd", kl_terms=[dict(beta=beta)])
+        s.reset_learned_parameters(3)
+        p0 = params(s).clone()
+        s.updateDistribution(s.sample_solutions(), torch.rand(3, 6))
+        moves.append((params(s) - p0).norm().item())
+    assert moves[1] < moves[0], moves
+    print("optimizers adam_keep / sgd: OK  (sgd move with beta 0.1 / 10: %.3g / %.3g)" % tuple(moves))
+
+
 def reference_full_cross_update(s, solutions, scores):
     """Update of the original code (surrogate ratio_gen, exact KL in the cross context, beta = 1), written out."""
     sorted_scores, idx = torch.sort(scores, dim=1)
@@ -315,5 +341,6 @@ if __name__ == "__main__":
     test_single_term_reproduces_original()
     test_contexts_coincide_with_train_delta()
     test_kl_term_checks()
+    test_optimizers()
     test_adaptive_beta()
     smoke_all_combinations()

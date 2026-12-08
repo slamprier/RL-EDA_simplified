@@ -40,6 +40,8 @@ if __name__ == '__main__':
 
     # RL options
     parser.add_argument('--nb_train', type=int, default=50, help='nb epoch training at each iteration')
+    parser.add_argument('--optimizer', type=str, default="adam", choices=["adam", "adam_keep", "sgd"], help='adam: new Adam at each update (paper); adam_keep: Adam kept across the updates; sgd: plain SGD (loss x number of runs)')
+    parser.add_argument('--momentum', type=float, default=0.0, help='momentum of --optimizer sgd')
     parser.add_argument('--learning_rate', type=float, default=0.001, help='learning rate optimizer')
 
     # Variant options (defaults reproduce the original code, except --train_hidden which is on by default)
