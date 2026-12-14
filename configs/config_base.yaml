@@ -72,6 +72,8 @@ surrogate: ratio_gen             # ratio_gen | ratio_train | log
 #              new random order if sigma) | gen: G | train: T, pi_old in T too (exact only)
 #   ent      : entropy bonus + ent * H(pi_theta(.|ctx)) on the data and in the context of the term (fixed; 0 = off;
 #              beta=0 with ent>0 = entropy bonus alone)
+#   ent_ctx  : term (context of the KL of the term) | gen (generation context of the samples: chain-rule estimate of
+#              the sequence-level entropy of pi_theta(.|sigma_G))
 #   est      : exact (exact KL per variable) | k1 (log pi_old(x_k|G) - log pi_theta(x_k|ctx), ctx cross or gen)
 # Old options: kl=full_cross -> {pop, exact, cross}; full_gen -> {pop, exact, gen}; full_train -> {pop, exact, train};
 # k1_cross -> {pop, k1, cross}; k1_gen -> {pop, k1, gen}; distill_gamma=g -> kl2 = {beta g, fresh, k1, cross}.
@@ -86,6 +88,7 @@ kl1_M: 100
 kl1_est: exact
 kl1_ctx: cross
 kl1_ent: 0.0
+kl1_ent_ctx: term
 kl2_beta: 0.0
 kl2_mode: fixed
 kl2_target: 0.01
@@ -96,6 +99,7 @@ kl2_M: 100
 kl2_est: exact
 kl2_ctx: cross
 kl2_ent: 0.0
+kl2_ent_ctx: term
 
 diagnostics: false               # log the model diagnostics in curve.csv (DIAG_COLS of utils/result_logger.py, README)
 

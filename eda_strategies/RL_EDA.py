@@ -40,6 +40,9 @@ import copy
 #     ent       : coefficient of an entropy bonus  + ent * H(pi_theta(.|ctx'))  (exact entropy per variable, mean over
 #                 runs, individuals and variables) on the same data and in the same context as the KL of the term
 #                 (always a fixed coefficient); 0 = no bonus. A term with beta = 0 and ent > 0 is an entropy bonus alone.
+#     ent_ctx   : context of the entropy bonus: "term" (the context ctx' of the KL of the term) | "gen" (the generation
+#                 context sigma_G of the samples: sum over k of H(pi_theta(.|x_{sigma_G < k})) = chain-rule (Rao-Blackwellized)
+#                 estimate of the sequence-level entropy of pi_theta(.|sigma_G), on samples of pi_old)
 #   The KLs are averaged over (runs, individuals, variables), as in the original code, so that beta keeps the same scale.
 #   With train_order=delta, cross = gen = train. Old options: full_cross = {pop, exact, cross}, full_gen = {pop, exact,
 #   gen}, full_train = {pop, exact, train}, k1_cross = {pop, k1, cross}, k1_gen = {pop, k1, gen}, order distillation
@@ -66,8 +69,9 @@ KL_MODES = ("fixed", "adaptive")
 KL_DATA = ("pop", "fresh")
 KL_CTX = ("cross", "gen", "train")
 KL_EST = ("exact", "k1")
+ENT_CTX = ("term", "gen")
 KL_TERM_DEFAULTS = dict(beta=1.0, mode="fixed", target=0.01, beta_min=0.01, beta_max=1000.0, data="pop", M=100,
-                        est="exact", ctx="cross", ent=0.0)
+                        est="exact", ctx="cross", ent=0.0, ent_ctx="term")
 
 
 ## Checked copy of a KL term (missing keys take the values of KL_TERM_DEFAULTS)
@@ -80,6 +84,7 @@ def make_kl_term(term):
     assert t["data"] in KL_DATA, t["data"]
     assert t["ctx"] in KL_CTX, t["ctx"]
     assert t["est"] in KL_EST, t["est"]
+    assert t["ent_ctx"] in ENT_CTX, t["ent_ctx"]
     assert not (t["est"] == "k1" and t["ctx"] == "train"), "k1 estimator: ctx must be cross or gen"
     assert float(t["beta"]) >= 0 and float(t["ent"]) >= 0 and int(t["M"]) >= 1, t
     for k in ("beta", "target", "beta_min", "beta_max", "ent"):
@@ -486,7 +491,15 @@ class RL_EDA(Abstract_EDA):
 
                 ## entropy bonus on the same data and in the same context (fixed coefficient)
                 if t["ent"] > 0:
-                    global_loss = global_loss + t["ent"] * Categorical(probs=Q).entropy().mean()
+                    Q_ent = Q
+                    if t["ent_ctx"] == "gen" and sigma_T and t["ctx"] != "gen":
+                        if t["data"] == "pop":
+                            if new_gen_distributions is None:
+                                new_gen_distributions = self.clip_probas(self.generator(input_pop.data, sorted_mask_gen))
+                            Q_ent = new_gen_distributions
+                        else:
+                            Q_ent = self.clip_probas(self.generator(x, mask_G))
+                    global_loss = global_loss + t["ent"] * Categorical(probs=Q_ent).entropy().mean()
 
             ## Gradient calculation
             if loss_scale != 1.0:
