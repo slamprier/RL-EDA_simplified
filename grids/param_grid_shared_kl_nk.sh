@@ -9,7 +9,8 @@
 #   full_cross               kl1 = {beta 1, pop, exact, cross}
 #   full_train               kl1 = {beta 1, pop, exact, train}
 #   full_train + distill g   kl1 = {beta 1, pop, exact, train} + kl2 = {beta g, fresh (M=100, drawn with gen_order),
-#                            k1, cross}, g in {1, 3} (distill_pervar: g=1 best with full_cross, g=3 with full_train)
+#                            k1, cross}, g in {0.3, 1} (grid distill, shared net, N=256 K=4: g=0.3 best final score, 0.751
+#                            with full_train; g=1 faster but Hamming ~1.5 at the end; g=3 freezes early, ceiling 0.71)
 # x seeds 0, 1, 2
 # 12 x 2 x 4 x 3 = 288 jobs
 #   bash launcher.sh shared_kl_nk --gputype v100 --param_grid grids/param_grid_shared_kl_nk.sh
@@ -28,5 +29,5 @@ parametres[train_hidden]="true"
 parametres[input_encoding:binary_output]="onehot:softmax"
 parametres[gen_order:train_order]="sigma:sigma;delta:sigma"
 parametres[kl1_beta:kl1_mode:kl1_data:kl1_est]="1:fixed:pop:exact"
-parametres[kl1_ctx:kl2_beta]="cross:0;train:0;train:1;train:3"
+parametres[kl1_ctx:kl2_beta]="cross:0;train:0;train:0.3;train:1"
 parametres[kl2_mode:kl2_data:kl2_M:kl2_est:kl2_ctx]="fixed:fresh:100:k1:cross"
