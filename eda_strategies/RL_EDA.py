@@ -37,6 +37,9 @@ import copy
 #                 "k1"    -> log pi_old(x_k|sigma_G ctx) - log pi_theta(x_k|ctx'), the k1 estimate of the sequence-level KL
 #                 (ctx cross or gen)
 #     M         : number of fresh samples (data=fresh)
+#     ent       : coefficient of an entropy bonus  + ent * H(pi_theta(.|ctx'))  (exact entropy per variable, mean over
+#                 runs, individuals and variables) on the same data and in the same context as the KL of the term
+#                 (always a fixed coefficient); 0 = no bonus. A term with beta = 0 and ent > 0 is an entropy bonus alone.
 #   The KLs are averaged over (runs, individuals, variables), as in the original code, so that beta keeps the same scale.
 #   With train_order=delta, cross = gen = train. Old options: full_cross = {pop, exact, cross}, full_gen = {pop, exact,
 #   gen}, full_train = {pop, exact, train}, k1_cross = {pop, k1, cross}, k1_gen = {pop, k1, gen}, order distillation
@@ -64,7 +67,7 @@ KL_DATA = ("pop", "fresh")
 KL_CTX = ("cross", "gen", "train")
 KL_EST = ("exact", "k1")
 KL_TERM_DEFAULTS = dict(beta=1.0, mode="fixed", target=0.01, beta_min=0.01, beta_max=1000.0, data="pop", M=100,
-                        est="exact", ctx="cross")
+                        est="exact", ctx="cross", ent=0.0)
 
 
 ## Checked copy of a KL term (missing keys take the values of KL_TERM_DEFAULTS)
@@ -78,8 +81,8 @@ def make_kl_term(term):
     assert t["ctx"] in KL_CTX, t["ctx"]
     assert t["est"] in KL_EST, t["est"]
     assert not (t["est"] == "k1" and t["ctx"] == "train"), "k1 estimator: ctx must be cross or gen"
-    assert float(t["beta"]) >= 0 and int(t["M"]) >= 1, t
-    for k in ("beta", "target", "beta_min", "beta_max"):
+    assert float(t["beta"]) >= 0 and float(t["ent"]) >= 0 and int(t["M"]) >= 1, t
+    for k in ("beta", "target", "beta_min", "beta_max", "ent"):
         t[k] = float(t[k])
     t["M"] = int(t["M"])
     return t
@@ -123,7 +126,7 @@ class RL_EDA(Abstract_EDA):
         if kl_terms is None:
             kl_terms = [dict()]
         self.kl_terms = [(j, make_kl_term(t)) for j, t in enumerate(kl_terms, 1)]
-        self.kl_terms = [(j, t) for j, t in self.kl_terms if t["beta"] > 0]
+        self.kl_terms = [(j, t) for j, t in self.kl_terms if t["beta"] > 0 or t["ent"] > 0]
 
         # Creating functions to set thresholds for probabilities
         self.first_threshold = torch.nn.Threshold(self.epsilon, self.epsilon)
@@ -480,6 +483,10 @@ class RL_EDA(Abstract_EDA):
                     global_loss = global_loss - t["beta"] * kl_el.mean()
                 else:
                     global_loss = global_loss - (self.beta_runs[j] * kl_el.mean((1, 2))).mean()
+
+                ## entropy bonus on the same data and in the same context (fixed coefficient)
+                if t["ent"] > 0:
+                    global_loss = global_loss + t["ent"] * Categorical(probs=Q).entropy().mean()
 
             ## Gradient calculation
             if loss_scale != 1.0:
