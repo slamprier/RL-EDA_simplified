@@ -68,6 +68,8 @@ surrogate: ratio_gen             # ratio_gen | ratio_train | log
 #              /2 if < target / 1.5, clamped to [beta_min, beta_max])
 #   data     : pop (trained population) | fresh (M fresh samples of pi_old drawn with gen_order, chunks of lambda_,
 #              one chunk per epoch, cycling)
+#              | new (lambda_ new samples of the CURRENT pi_theta at each epoch, gen_order; old side = pi_theta(.|G)
+#              detached: k1 + cross = self-distillation across orders, KL(pi_theta(.|G) || pi_theta(.|T)); cross, fixed)
 #   ctx      : pi_old in the generation context G; pi_theta in cross: training context T (= G if train_order=delta,
 #              new random order if sigma) | gen: G | train: T, pi_old in T too (exact only)
 #   ent      : entropy bonus + ent * H(pi_theta(.|ctx)) on the data and in the context of the term (fixed; 0 = off;
