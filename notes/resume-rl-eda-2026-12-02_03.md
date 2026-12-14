@@ -25,7 +25,7 @@ Sources : sessions Claude Code « Clone RL-EDA et checkout branche launcher hydr
 - `git fetch` depuis Jean Zay passe par le proxy IDRIS, uniquement dans un shell de login.
 - Le `.bashrc` de Jean Zay affiche « Chargement d'alias… » en non interactif, ce qui casse `scp`/`rsync`. Correctif : entourer l'`echo` de `[[ $- == *i* ]]`.
 - Suivi : `ssh -t -o ClearAllForwardings=yes jeanzay 'tail -f $WORK/rl_eda/xp/fig2/logs/*.out'`.
-- Les grilles fig2 et distill tournent en `config_base` (réseau partagé), **pas** en `config_paper_standard` (un réseau par variable) comme l'indique le README pour fig2. Les conclusions ci-dessous valent pour la version à paramètres partagés.
+- **Architecture de toutes les expériences de cette note** (grilles fig2 et distill, défauts de `config_base`) : **réseau partagé**. C'est un seul MLP pour toutes les variables (`share_params=true`) : entrée one-hot $2n = 512$ (±1 si la variable est connue, 0 sinon) → 100 → 100 → 100 ReLU → $2n$ logits (une tête softmax à 2 valeurs par variable). La profondeur vient de `numberHiddenLayersG=-1`, soit $\lfloor \log_2 n + 2 - 8 \rfloor = 2$ couches 100 → 100 en plus de la couche d'entrée. Toutes les couches sont entraînées (`train_hidden=true`), avec Adam recréé à chaque mise à jour. Ce n'est **pas** l'architecture du papier, qui utilise un réseau tanh par variable (`config_paper_standard`), contrairement à ce qu'indiquait le README pour fig2 : voir la note du 4–14 déc., §0.3 et §2. Les conclusions ci-dessous valent pour ce réseau partagé.
 
 ## 2. Grille fig2 (job 1131793, 132 tâches, V100)
 
@@ -106,7 +106,7 @@ $$
 
 ### 3.2 Grille distill (job 1143797, 12 tâches, V100)
 
-$(\sigma,\sigma)$, `adv=ties`, `config_base`, $M = 100$, `diagnostics=true`, $\gamma \in \{0;\,0{,}3;\,1;\,3\}$.
+$(\sigma,\sigma)$, `adv=ties`, réseau partagé (3 × 100 ReLU, onehot, toutes couches entraînées, cf. §1), $M = 100$, `diagnostics=true`, $\gamma \in \{0;\,0{,}3;\,1;\,3\}$.
 
 Score final (10 000 évals) :
 
