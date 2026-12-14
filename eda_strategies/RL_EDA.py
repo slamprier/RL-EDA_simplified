@@ -52,6 +52,12 @@ import copy
 #     est       : "exact" -> KL(pi_old(.|ctx) || pi_theta(.|ctx')) computed exactly per variable
 #                 "k1"    -> log pi_old(x_k|sigma_G ctx) - log pi_theta(x_k|ctx'), the k1 estimate of the sequence-level KL
 #                 (ctx cross or gen)
+#                 "marg"  -> marginal consistency (ctx ignored): for each sample x (pop: the population; fresh: a chunk of
+#                            the pool), a random order sigma and cut t ~ U{0..N-1} give the context c = x_{sigma<t} and the
+#                            pivot b = sigma_t; for every free variable a (not in c, != b) the term is
+#                            KL( sg(sum_u pi_theta(x_b=u|c) pi_theta(.|c, x_b=u)) || pi_theta(.|c) ),
+#                            averaged over the free a: the conditionals with less context learn the marginalization of
+#                            the ones with more context (which get no gradient from this term). 3 forwards per sample.
 #     M         : number of fresh samples (data=fresh)
 #     ent       : coefficient of an entropy bonus  + ent * H(pi_theta(.|ctx'))  (exact entropy per variable, mean over
 #                 runs, individuals and variables) on the same data and in the same context as the KL of the term
@@ -84,7 +90,7 @@ OPTIMIZERS = ("adam", "adam_keep", "sgd")
 KL_MODES = ("fixed", "adaptive")
 KL_DATA = ("pop", "fresh", "new")
 KL_CTX = ("cross", "gen", "train")
-KL_EST = ("exact", "k1")
+KL_EST = ("exact", "k1", "marg")
 ENT_CTX = ("term", "gen")
 ENT_EST = ("exact", "k1")
 NEW_GRAD = ("detach", "k1", "full")
@@ -109,6 +115,8 @@ def make_kl_term(term):
     assert t["ent_est"] == "exact" or (t["data"] == "new" and t["ent_ctx"] == "gen"), "ent_est=k1: data=new, ent_ctx=gen"
     assert not (t["est"] == "k1" and t["ctx"] == "train"), "k1 estimator: ctx must be cross or gen"
     assert t["data"] != "new" or (t["ctx"] == "cross" and t["mode"] == "fixed"), "data=new: ctx cross, mode fixed"
+    assert t["est"] != "marg" or (t["data"] in ("pop", "fresh") and t["mode"] == "fixed" and t["ent"] == 0), \
+        "est=marg: data pop or fresh, mode fixed, no entropy bonus"
     assert float(t["beta"]) >= 0 and float(t["ent"]) >= 0 and int(t["M"]) >= 1, t
     for k in ("beta", "target", "beta_min", "beta_max", "ent"):
         t[k] = float(t[k])
@@ -372,6 +380,36 @@ class RL_EDA(Abstract_EDA):
         lam = r.shape[1]
         return r - (r.sum(1, keepdim=True) - r) / max(lam - 1, 1)
 
+    ## Marginal consistency term (est=marg) on the samples x (nb_runs x lambda x N), mean per run (nb_runs):
+    ## random context c = x_{sigma<t}, pivot b = sigma_t, KL(sg(sum_u pi(b=u|c) pi(.|c,b=u)) || pi(.|c)) over the free variables
+    def marg_consistency(self, x):
+
+        R, L, N = x.shape
+        dev = x.device
+        x = x.float()
+        order = torch.argsort(torch.rand(R, L, N, device=dev), dim=-1)          # order[..., k] = variable of rank k
+        rank = torch.argsort(order, dim=-1)                                     # rank of each variable
+        t = torch.randint(0, N, (R, L, 1), device=dev)
+        in_c = rank < t                                                         # context variables
+        b = order.gather(2, t)                                                  # pivot (rank t)
+        is_b = torch.zeros_like(in_c).scatter_(2, b, True)
+        free = ~(in_c | is_b)
+
+        mask_c = in_c.long().unsqueeze(2).expand(R, L, N, N)
+        mask_r = (in_c | is_b).long().unsqueeze(2).expand(R, L, N, N)
+        P_c = self.clip_probas(self.generator(x, mask_c))                       # poor: pi(.|c), all variables
+        assert P_c.size(3) == 2, "est=marg: binary variables only"
+        with torch.no_grad():
+            x0 = x.masked_fill(is_b, 0.)
+            x1 = x.masked_fill(is_b, 1.)
+            R0 = self.clip_probas(self.generator(x0, mask_r))
+            R1 = self.clip_probas(self.generator(x1, mask_r))
+            w = P_c.data.gather(2, b.unsqueeze(3).expand(R, L, 1, P_c.size(3)))  # pi(x_b=.|c): R x L x 1 x C
+            q = w[..., 0:1] * R0 + w[..., 1:2] * R1
+        kl = kl_divergence(Categorical(probs=q), Categorical(probs=P_c))         # R x L x N
+        per_ind = (kl * free).sum(2) / free.sum(2).clamp_min(1)
+        return per_ind.mean(1)
+
     def updateDistribution(self, solutionList, scoreList):
 
 
@@ -489,6 +527,10 @@ class RL_EDA(Abstract_EDA):
             new_gen_distributions = None
             for j, t in self.kl_terms:
 
+                if t["est"] == "marg":
+                    x = target if t["data"] == "pop" else pools[j][epoch % len(pools[j])][0]
+                    global_loss = global_loss - t["beta"] * self.marg_consistency(x).mean()
+                    continue
                 if t["data"] == "pop":
                     x = target
                     if t["ctx"] == "gen" and sigma_T:
@@ -601,7 +643,7 @@ class RL_EDA(Abstract_EDA):
                     upd["kl_" + c] = kls["pop"][c]
 
                 for j, t in self.kl_terms:
-                    if t["data"] == "new":
+                    if t["data"] == "new" or t["est"] == "marg":
                         continue
                     d = kls["pop" if t["data"] == "pop" else j][t["ctx"]]
                     upd["kl%d" % j] = d
