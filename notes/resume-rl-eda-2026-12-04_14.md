@@ -371,7 +371,7 @@ Figures : `notes/figures_2026-12-04_14/diag2/` (heatmap des scores, une figure �
 
 - **La distillation débloque (σ,σ) sur le réseau par variable entraînable**, ce que le β adaptatif ne fait pas : avec γ = 1 en full_cross, 0,729 (true) et 0,741 (input), contre 0,59–0,60. Ça soutient l'idée d'une **KL mesurée sur des échantillons neufs** plutôt que sur la population entraînée, qui ne voit pas ce que la mémorisation casse ailleurs.
 - **Avec γ = 3, presque tout finit à 0,715 ± 0,003**, avec une Hamming de 1–2 : la distillation domine et fige le modèle tôt.
-- **(σ,δ) et (δ,δ) restent bloqués** avec true / input. Une piste, non vérifiée : le pool était tiré en σ et évalué en ordre aléatoire, alors que l'entraînement ne voit que le contexte de génération.
+- **(σ,δ) et (δ,δ) restent bloqués** avec true / input. Hypothèse non vérifiée : dans cette grille, le pool de distillation était toujours généré en ordres aléatoires et évalué dans un autre ordre aléatoire. En train_order = δ, il contraint donc le modèle sur des contextes que ni la génération ni la surrogate n'utilisent.
 
 Figure (β adaptatif et distillation) : `notes/figures_2026-12-04_14/pervar_beta_adapt_distill.png`.
 
