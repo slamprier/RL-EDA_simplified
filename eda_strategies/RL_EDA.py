@@ -35,6 +35,16 @@ import copy
 #                            a k1 estimate of KL(pi_theta(.|sigma_G) || pi_theta(.|sigma_T)) whose gradient (samples and
 #                            sigma_G side held fixed) only pulls pi_theta(.|sigma_T) toward pi_theta(.|sigma_G). ctx cross
 #                            only, fixed coefficient, no anchor to pi_old (left to the other terms)
+#     grad      : gradient of a data=new k1 term, with r(x) = sum_k log p_G(x_k) - log p_T(x_k) (p_G = pi_theta(.|sigma_G),
+#                 p_T = pi_theta(.|sigma_T), x ~ p_G sampled without gradient):
+#                 "detach" -> p_G side detached: only + grad log p_T(x) (p_T pulled toward the samples of p_G)
+#                 "k1"     -> grad log p_G(x) - grad log p_T(x) on the same draws (default): the p_G part has zero mean but
+#                             cancels, draw by draw, the push of p_T toward these particular samples (control variate)
+#                 "full"   -> k1 + score-function term (r(x) - b) grad log p_G(x), b = leave-one-out mean of r over the
+#                             lambda draws of the run: unbiased gradient of KL(p_G || p_T)
+#     ent_est   : entropy bonus estimator: "exact" (exact entropy per variable in ent_ctx; with ent_ctx=gen, chain-rule
+#                 estimate of the sequence entropy) | "k1" (data=new, ent_ctx=gen only: -log p_G(x) on the draws, zero-mean
+#                 gradient; with grad=full, + score-function term -(log p_G(x) - b) grad log p_G(x), unbiased)
 #     ctx       : pi_old is always evaluated in the generation context sigma_G of the samples; pi_theta in
 #                 "cross" -> the training context sigma_T (= sigma_G if train_order=delta, a new random order if sigma)
 #                 "gen"   -> the generation context sigma_G
@@ -76,8 +86,11 @@ KL_DATA = ("pop", "fresh", "new")
 KL_CTX = ("cross", "gen", "train")
 KL_EST = ("exact", "k1")
 ENT_CTX = ("term", "gen")
+ENT_EST = ("exact", "k1")
+NEW_GRAD = ("detach", "k1", "full")
 KL_TERM_DEFAULTS = dict(beta=1.0, mode="fixed", target=0.01, beta_min=0.01, beta_max=1000.0, data="pop", M=100,
-                        est="exact", ctx="cross", ent=0.0, ent_ctx="term")
+                        est="exact", ctx="cross", ent=0.0, ent_ctx="term", ent_est="exact",
+                        grad="k1")
 
 
 ## Checked copy of a KL term (missing keys take the values of KL_TERM_DEFAULTS)
@@ -91,6 +104,9 @@ def make_kl_term(term):
     assert t["ctx"] in KL_CTX, t["ctx"]
     assert t["est"] in KL_EST, t["est"]
     assert t["ent_ctx"] in ENT_CTX, t["ent_ctx"]
+    assert t["ent_est"] in ENT_EST, t["ent_est"]
+    assert t["grad"] in NEW_GRAD, t["grad"]
+    assert t["ent_est"] == "exact" or (t["data"] == "new" and t["ent_ctx"] == "gen"), "ent_est=k1: data=new, ent_ctx=gen"
     assert not (t["est"] == "k1" and t["ctx"] == "train"), "k1 estimator: ctx must be cross or gen"
     assert t["data"] != "new" or (t["ctx"] == "cross" and t["mode"] == "fixed"), "data=new: ctx cross, mode fixed"
     assert float(t["beta"]) >= 0 and float(t["ent"]) >= 0 and int(t["M"]) >= 1, t
@@ -349,6 +365,13 @@ class RL_EDA(Abstract_EDA):
         idx = x.unsqueeze(3).long()
         return torch.log(P.data.gather(3, idx).squeeze(3)) - torch.log(Q.gather(3, idx).squeeze(3))
 
+    ## Leave-one-out centering over the lambda draws of each run (baseline of the score-function terms): r - mean of the others
+    @staticmethod
+    def loo_centered(r):
+
+        lam = r.shape[1]
+        return r - (r.sum(1, keepdim=True) - r) / max(lam - 1, 1)
+
     def updateDistribution(self, solutionList, scoreList):
 
 
@@ -498,7 +521,16 @@ class RL_EDA(Abstract_EDA):
                             with torch.no_grad():
                                 P = self.clip_probas(old_generator(x, mask_T))
 
-                kl_el = self.kl_elements(t["est"], P, Q, x)
+                if t["data"] == "new" and t["est"] == "k1":
+                    idx_x = x.unsqueeze(3).long()
+                    lpG = torch.log(Q_new_gen.gather(3, idx_x).squeeze(3))
+                    lpT = torch.log(Q.gather(3, idx_x).squeeze(3))
+                    kl_el = (lpG.detach() if t["grad"] == "detach" else lpG) - lpT
+                    if t["grad"] == "full":
+                        ## score function, sequence level: (r - b) * sum_k log p_G(x_k), averaged over k like kl_el
+                        kl_el = kl_el + self.loo_centered((lpG - lpT).detach().sum(2)).unsqueeze(2) * lpG
+                else:
+                    kl_el = self.kl_elements(t["est"], P, Q, x)
 
                 ## fixed coefficient: same scalar for every run; adaptive: one coefficient per run (separate parameters)
                 if t["mode"] == "fixed":
@@ -518,7 +550,15 @@ class RL_EDA(Abstract_EDA):
                             Q_ent = new_gen_distributions
                         else:
                             Q_ent = self.clip_probas(self.generator(x, mask_G))
-                    global_loss = global_loss + t["ent"] * Categorical(probs=Q_ent).entropy().mean()
+                    if t["ent_est"] == "exact":
+                        ent_el = Categorical(probs=Q_ent).entropy()
+                    else:
+                        idx_x = x.unsqueeze(3).long()
+                        lpG_e = torch.log(Q_new_gen.gather(3, idx_x).squeeze(3))
+                        ent_el = -lpG_e
+                        if t["grad"] == "full":
+                            ent_el = ent_el - self.loo_centered(lpG_e.detach().sum(2)).unsqueeze(2) * lpG_e
+                    global_loss = global_loss + t["ent"] * ent_el.mean()
 
             ## Gradient calculation
             if loss_scale != 1.0:

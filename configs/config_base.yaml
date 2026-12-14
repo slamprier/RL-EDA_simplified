@@ -76,6 +76,9 @@ surrogate: ratio_gen             # ratio_gen | ratio_train | log
 #              beta=0 with ent>0 = entropy bonus alone)
 #   ent_ctx  : term (context of the KL of the term) | gen (generation context of the samples: chain-rule estimate of
 #              the sequence-level entropy of pi_theta(.|sigma_G))
+#   ent_est  : exact | k1 (data=new, ent_ctx=gen: -log pi_theta(x|G) on the draws)
+#   grad     : data=new k1 term: detach (G side detached) | k1 (G side kept, control variate, default) | full (k1 +
+#              score function with leave-one-out baseline: unbiased gradient of KL(pi_theta(.|G) || pi_theta(.|T)))
 #   est      : exact (exact KL per variable) | k1 (log pi_old(x_k|G) - log pi_theta(x_k|ctx), ctx cross or gen)
 # Old options: kl=full_cross -> {pop, exact, cross}; full_gen -> {pop, exact, gen}; full_train -> {pop, exact, train};
 # k1_cross -> {pop, k1, cross}; k1_gen -> {pop, k1, gen}; distill_gamma=g -> kl2 = {beta g, fresh, k1, cross}.
@@ -91,6 +94,8 @@ kl1_est: exact
 kl1_ctx: cross
 kl1_ent: 0.0
 kl1_ent_ctx: term
+kl1_ent_est: exact
+kl1_grad: k1
 kl2_beta: 0.0
 kl2_mode: fixed
 kl2_target: 0.01
@@ -102,6 +107,8 @@ kl2_est: exact
 kl2_ctx: cross
 kl2_ent: 0.0
 kl2_ent_ctx: term
+kl2_ent_est: exact
+kl2_grad: k1
 
 diagnostics: false               # log the model diagnostics in curve.csv (DIAG_COLS of utils/result_logger.py, README)
 
