@@ -79,6 +79,9 @@ surrogate: ratio_gen             # ratio_gen | ratio_train | log
 #   ent_est  : exact | k1 (data=new, ent_ctx=gen: -log pi_theta(x|G) on the draws)
 #   grad     : data=new k1 term: detach (G side detached) | k1 (G side kept, control variate, default) | full (k1 +
 #              score function with leave-one-out baseline: unbiased gradient of KL(pi_theta(.|G) || pi_theta(.|T)))
+#   est      : exact | k1 | marg (marginal consistency) | pair (marg + kappa * log odds ratio symmetry)
+#              (see RL_EDA.py)
+#   kappa    : weight of the log odds ratio part of est=pair
 #   est      : exact (exact KL per variable) | k1 (log pi_old(x_k|G) - log pi_theta(x_k|ctx), ctx cross or gen)
 # Old options: kl=full_cross -> {pop, exact, cross}; full_gen -> {pop, exact, gen}; full_train -> {pop, exact, train};
 # k1_cross -> {pop, k1, cross}; k1_gen -> {pop, k1, gen}; distill_gamma=g -> kl2 = {beta g, fresh, k1, cross}.
@@ -92,6 +95,7 @@ kl1_data: pop
 kl1_M: 100
 kl1_est: exact
 kl1_ctx: cross
+kl1_kappa: 1.0
 kl1_ent: 0.0
 kl1_ent_ctx: term
 kl1_ent_est: exact
@@ -105,6 +109,7 @@ kl2_data: fresh
 kl2_M: 100
 kl2_est: exact
 kl2_ctx: cross
+kl2_kappa: 1.0
 kl2_ent: 0.0
 kl2_ent_ctx: term
 kl2_ent_est: exact

@@ -1,0 +1,4 @@
+INVALID (Dec 15 2026): the est=marg term of commit 91598aa built its context masks with the wrong convention
+(mask[..., k, w] instead of the generator's mask[..., w, k]): every free variable saw an EMPTY context, so the
+term was identically 0 and these runs are just full_train / full_cross. Fixed in the commit that adds est=pair.
+The full_cross and full_train jobs of this grid (kl2_beta=0) are valid.

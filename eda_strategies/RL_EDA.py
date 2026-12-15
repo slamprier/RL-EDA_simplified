@@ -58,6 +58,15 @@ import copy
 #                            KL( sg(sum_u pi_theta(x_b=u|c) pi_theta(.|c, x_b=u)) || pi_theta(.|c) ),
 #                            averaged over the free a: the conditionals with less context learn the marginalization of
 #                            the ones with more context (which get no gradient from this term). 3 forwards per sample.
+#                 "pair"  -> pairwise order consistency (ctx ignored, categorical variables): context c = x_{sigma<t},
+#                            pivots a = sigma_t, b = sigma_{t+1}. The joints of (a, b) given c in the orders a->b and b->a
+#                            are equal iff (i) each poor conditional pi(.|c) equals the marginalization of the rich ones
+#                            pi(.|c, pivot) (for every free variable, pivot a and pivot b; rich side detached) and (ii) the
+#                            log odds ratios of the pair agree: rho_{a|b}(u,v) = log a_v(u) a_0(0) / (a_v(0) a_0(u)) with
+#                            a_v = pi(a|c,b=v), rho_{b|a}(u,v) likewise from pi(b|c,a=u); term = mean (i) + kappa * mean
+#                            over u,v >= 1 of (rho_{a|b} - rho_{b|a})^2, whose gradient moves both interactions toward their
+#                            mean (not toward 0). 1 + 2C forwards per sample.
+#     kappa     : weight of the log odds ratio part of est=pair
 #     M         : number of fresh samples (data=fresh)
 #     ent       : coefficient of an entropy bonus  + ent * H(pi_theta(.|ctx'))  (exact entropy per variable, mean over
 #                 runs, individuals and variables) on the same data and in the same context as the KL of the term
@@ -90,12 +99,12 @@ OPTIMIZERS = ("adam", "adam_keep", "sgd")
 KL_MODES = ("fixed", "adaptive")
 KL_DATA = ("pop", "fresh", "new")
 KL_CTX = ("cross", "gen", "train")
-KL_EST = ("exact", "k1", "marg")
+KL_EST = ("exact", "k1", "marg", "pair")
 ENT_CTX = ("term", "gen")
 ENT_EST = ("exact", "k1")
 NEW_GRAD = ("detach", "k1", "full")
 KL_TERM_DEFAULTS = dict(beta=1.0, mode="fixed", target=0.01, beta_min=0.01, beta_max=1000.0, data="pop", M=100,
-                        est="exact", ctx="cross", ent=0.0, ent_ctx="term", ent_est="exact",
+                        est="exact", ctx="cross", kappa=1.0, ent=0.0, ent_ctx="term", ent_est="exact",
                         grad="k1")
 
 
@@ -115,10 +124,10 @@ def make_kl_term(term):
     assert t["ent_est"] == "exact" or (t["data"] == "new" and t["ent_ctx"] == "gen"), "ent_est=k1: data=new, ent_ctx=gen"
     assert not (t["est"] == "k1" and t["ctx"] == "train"), "k1 estimator: ctx must be cross or gen"
     assert t["data"] != "new" or (t["ctx"] == "cross" and t["mode"] == "fixed"), "data=new: ctx cross, mode fixed"
-    assert t["est"] != "marg" or (t["data"] in ("pop", "fresh") and t["mode"] == "fixed" and t["ent"] == 0), \
-        "est=marg: data pop or fresh, mode fixed, no entropy bonus"
+    assert t["est"] not in ("marg", "pair") or (t["data"] in ("pop", "fresh") and t["mode"] == "fixed"
+                                                 and t["ent"] == 0), "est=marg/pair: data pop or fresh, mode fixed, no ent"
     assert float(t["beta"]) >= 0 and float(t["ent"]) >= 0 and int(t["M"]) >= 1, t
-    for k in ("beta", "target", "beta_min", "beta_max", "ent"):
+    for k in ("beta", "target", "beta_min", "beta_max", "ent", "kappa"):
         t[k] = float(t[k])
     t["M"] = int(t["M"])
     return t
@@ -328,6 +337,12 @@ class RL_EDA(Abstract_EDA):
                 pb = self.clip_probas(self.generator(xb, mask))
                 out["ll_best"] = torch.log(pb.gather(3, xb.unsqueeze(3).long()).squeeze(3)).mean((1, 2))
 
+            ## pairwise order consistency of the current model on its own samples (whatever the KL terms):
+            ## pc_marg (marginal part), pc_or (squared log odds ratio mismatch), pc_rho (mean |pair interaction|)
+            order, mask = self.get_generation_order()
+            x = self.sample_with_order(order, mask)
+            out["pc_marg"], out["pc_or"], out["pc_rho"] = self.pair_consistency(x)
+
         return {k: v.cpu().numpy() for k, v in out.items()}
 
     ## Advantages of the individuals, given their scores sorted in increasing order (shape: nb_runs x lambda)
@@ -382,6 +397,7 @@ class RL_EDA(Abstract_EDA):
 
     ## Marginal consistency term (est=marg) on the samples x (nb_runs x lambda x N), mean per run (nb_runs):
     ## random context c = x_{sigma<t}, pivot b = sigma_t, KL(sg(sum_u pi(b=u|c) pi(.|c,b=u)) || pi(.|c)) over the free variables
+    ## (mask convention of the generator: mask[..., w, k] = 1 <=> x_w is in the context of x_k, cf. get_order)
     def marg_consistency(self, x):
 
         R, L, N = x.shape
@@ -395,8 +411,8 @@ class RL_EDA(Abstract_EDA):
         is_b = torch.zeros_like(in_c).scatter_(2, b, True)
         free = ~(in_c | is_b)
 
-        mask_c = in_c.long().unsqueeze(2).expand(R, L, N, N)
-        mask_r = (in_c | is_b).long().unsqueeze(2).expand(R, L, N, N)
+        mask_c = in_c.long().unsqueeze(3).expand(R, L, N, N)
+        mask_r = (in_c | is_b).long().unsqueeze(3).expand(R, L, N, N)
         P_c = self.clip_probas(self.generator(x, mask_c))                       # poor: pi(.|c), all variables
         assert P_c.size(3) == 2, "est=marg: binary variables only"
         with torch.no_grad():
@@ -409,6 +425,50 @@ class RL_EDA(Abstract_EDA):
         kl = kl_divergence(Categorical(probs=q), Categorical(probs=P_c))         # R x L x N
         per_ind = (kl * free).sum(2) / free.sum(2).clamp_min(1)
         return per_ind.mean(1)
+
+    ## Pairwise order consistency (est=pair) on the samples x (nb_runs x lambda x N, categories in [0, C)).
+    ## Returns per run (nb_runs): the marginal part (mean of the two pivots), the squared log odds ratio mismatch
+    ## (mean over u,v >= 1), and the mean |rho| of the two sides (strength of the learned pair interaction)
+    def pair_consistency(self, x):
+
+        R, L, N = x.shape
+        dev = x.device
+        x = x.float()
+        order = torch.argsort(torch.rand(R, L, N, device=dev), dim=-1)
+        rank = torch.argsort(order, dim=-1)
+        t = torch.randint(0, N - 1, (R, L, 1), device=dev)
+        in_c = rank < t
+        ia, ib = order.gather(2, t), order.gather(2, t + 1)                     # pivots a, b (R x L x 1)
+        is_a = torch.zeros_like(in_c).scatter_(2, ia, True)
+        is_b = torch.zeros_like(in_c).scatter_(2, ib, True)
+
+        P_c = self.clip_probas(self.generator(x, in_c.long().unsqueeze(3).expand(R, L, N, N)))
+        C = P_c.size(3)
+        mask_a = (in_c | is_a).long().unsqueeze(3).expand(R, L, N, N)
+        mask_b = (in_c | is_b).long().unsqueeze(3).expand(R, L, N, N)
+        A = torch.stack([self.clip_probas(self.generator(x.masked_fill(is_b, float(v)), mask_b)) for v in range(C)], 2)
+        B = torch.stack([self.clip_probas(self.generator(x.masked_fill(is_a, float(u)), mask_a)) for u in range(C)], 2)
+        # A[..., v, k, :] = pi(x_k | c, b=v);  B[..., u, k, :] = pi(x_k | c, a=u)   (R x L x C x N x C)
+
+        def marg_part(rich, piv, is_piv):
+            w = P_c.data.gather(2, piv.unsqueeze(3).expand(R, L, 1, C))        # pi(pivot = . | c): R x L x 1 x C
+            q = (w.squeeze(2).unsqueeze(3).unsqueeze(4) * rich.data).sum(2)     # R x L x N x C
+            free = ~(in_c | is_piv)
+            kl = kl_divergence(Categorical(probs=q), Categorical(probs=P_c))
+            return (kl * free).sum(2) / free.sum(2).clamp_min(1)                # R x L
+
+        marg = 0.5 * (marg_part(A, ib, is_b) + marg_part(B, ia, is_a))
+
+        def take(T, k):                                                          # T[..., :, k, :] -> R x L x C x C
+            return T.gather(3, k.view(R, L, 1, 1, 1).expand(R, L, C, 1, C)).squeeze(3)
+        la = torch.log(take(A, ia))          # la[v, u] = log pi(a=u | c, b=v)
+        lb = torch.log(take(B, ib))          # lb[u, v] = log pi(b=v | c, a=u)
+        rho_ab = la - la[..., :, :1] - la[..., :1, :] + la[..., :1, :1]          # [v, u]
+        rho_ba = lb - lb[..., :, :1] - lb[..., :1, :] + lb[..., :1, :1]          # [u, v]
+        d = (rho_ab.transpose(-1, -2) - rho_ba)[..., 1:, 1:]                     # [u, v], u, v >= 1
+        orr = (d ** 2).mean((-1, -2))
+        rho = 0.5 * (rho_ab[..., 1:, 1:].abs().mean((-1, -2)) + rho_ba[..., 1:, 1:].abs().mean((-1, -2)))
+        return marg.mean(1), orr.mean(1), rho.mean(1)
 
     def updateDistribution(self, solutionList, scoreList):
 
@@ -488,6 +548,7 @@ class RL_EDA(Abstract_EDA):
 
 
         ## Launch of the EDA Generator Update Loop
+        term_vals = {}       # per epoch values of the marg / pair terms (mean over the epochs logged as kl<j>)
         for epoch in pbar:
 
             optimizer.zero_grad()
@@ -527,9 +588,15 @@ class RL_EDA(Abstract_EDA):
             new_gen_distributions = None
             for j, t in self.kl_terms:
 
-                if t["est"] == "marg":
+                if t["est"] in ("marg", "pair"):
                     x = target if t["data"] == "pop" else pools[j][epoch % len(pools[j])][0]
-                    global_loss = global_loss - t["beta"] * self.marg_consistency(x).mean()
+                    if t["est"] == "marg":
+                        val = self.marg_consistency(x)
+                    else:
+                        m_, o_, r_ = self.pair_consistency(x)
+                        val = m_ + t["kappa"] * o_
+                    term_vals.setdefault(j, []).append(val.detach())
+                    global_loss = global_loss - t["beta"] * val.mean()
                     continue
                 if t["data"] == "pop":
                     x = target
@@ -643,7 +710,11 @@ class RL_EDA(Abstract_EDA):
                     upd["kl_" + c] = kls["pop"][c]
 
                 for j, t in self.kl_terms:
-                    if t["data"] == "new" or t["est"] == "marg":
+                    if t["est"] in ("marg", "pair") and j in term_vals:
+                        upd["kl%d" % j] = torch.stack(term_vals[j]).mean(0)
+                        upd["beta%d" % j] = self.current_beta(j)
+                        continue
+                    if t["data"] == "new" or t["est"] in ("marg", "pair"):
                         continue
                     d = kls["pop" if t["data"] == "pop" else j][t["ctx"]]
                     upd["kl%d" % j] = d
