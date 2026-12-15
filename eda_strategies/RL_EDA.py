@@ -429,6 +429,23 @@ class RL_EDA(Abstract_EDA):
     ## Pairwise order consistency (est=pair) on the samples x (nb_runs x lambda x N, categories in [0, C)).
     ## Returns per run (nb_runs): the marginal part (mean of the two pivots), the squared log odds ratio mismatch
     ## (mean over u,v >= 1), and the mean |rho| of the two sides (strength of the learned pair interaction)
+    @staticmethod
+    def log_or_gap(la, lb):
+        """Interaction gap between two C_a x C_b tables of log conditionals, indexed [u, v]:
+        la[u, v] = log pi(a=u | c, b=v), lb[u, v] = log pi(b=v | c, a=u).
+        Each table is double-centered (rows and columns), which removes the marginal terms and keeps
+        only the interaction; this equals averaging the squared log odds ratio gap over all reference
+        modalities (u0, v0), so it does not depend on the labelling of the modalities.
+        Scaled by 4 / ((C_a - 1)(C_b - 1)): in binary, orr = (LOR_a|b - LOR_b|a)^2 and rho = |LOR|."""
+        def dc(T):
+            return T - T.mean(-1, keepdim=True) - T.mean(-2, keepdim=True) + T.mean((-1, -2), keepdim=True)
+        ca, cb = la.shape[-2], la.shape[-1]
+        s = 4.0 / ((ca - 1) * (cb - 1))
+        za, zb = dc(la), dc(lb)
+        orr = s * ((za - zb) ** 2).sum((-1, -2))
+        rho = 0.5 * ((s * (za ** 2).sum((-1, -2))).sqrt() + (s * (zb ** 2).sum((-1, -2))).sqrt())
+        return orr, rho
+
     def pair_consistency(self, x):
 
         R, L, N = x.shape
@@ -463,11 +480,7 @@ class RL_EDA(Abstract_EDA):
             return T.gather(3, k.view(R, L, 1, 1, 1).expand(R, L, C, 1, C)).squeeze(3)
         la = torch.log(take(A, ia))          # la[v, u] = log pi(a=u | c, b=v)
         lb = torch.log(take(B, ib))          # lb[u, v] = log pi(b=v | c, a=u)
-        rho_ab = la - la[..., :, :1] - la[..., :1, :] + la[..., :1, :1]          # [v, u]
-        rho_ba = lb - lb[..., :, :1] - lb[..., :1, :] + lb[..., :1, :1]          # [u, v]
-        d = (rho_ab.transpose(-1, -2) - rho_ba)[..., 1:, 1:]                     # [u, v], u, v >= 1
-        orr = (d ** 2).mean((-1, -2))
-        rho = 0.5 * (rho_ab[..., 1:, 1:].abs().mean((-1, -2)) + rho_ba[..., 1:, 1:].abs().mean((-1, -2)))
+        orr, rho = self.log_or_gap(la.transpose(-1, -2), lb)
         return marg.mean(1), orr.mean(1), rho.mean(1)
 
     def updateDistribution(self, solutionList, scoreList):

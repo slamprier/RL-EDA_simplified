@@ -48,7 +48,7 @@ def test_marg_positive_for_inconsistent_model_and_grad():
 
 
 def run_pair(gen, x):
-    obj = types.SimpleNamespace(generator=gen, clip_probas=lambda p: p)
+    obj = types.SimpleNamespace(generator=gen, clip_probas=lambda p: p, log_or_gap=RL_EDA.log_or_gap)
     return RL_EDA.pair_consistency(obj, x)
 
 
@@ -79,3 +79,42 @@ def test_mask_convention_matches_generator():
     order, mask = OrderGenerator.get_order(g)
     assert mask[0, 0, :, order[0, 0, 0]].sum() == 0          # first generated variable: empty context
     assert mask[0, 0, :, order[0, 0, -1]].sum() == 4         # last one sees the 4 others
+
+
+def _cond_tables(J):
+    """log pi(a=u | b=v) and log pi(b=v | a=u), both indexed [u, v], from a joint table J[u, v]."""
+    return torch.log(J / J.sum(0, keepdim=True)), torch.log(J / J.sum(1, keepdim=True))
+
+
+def test_log_or_gap_invariant_to_relabelling_and_zero_when_consistent():
+    g = torch.Generator().manual_seed(1)
+    for ca, cb in [(2, 2), (3, 4), (5, 3)]:
+        J1 = torch.rand(ca, cb, generator=g, dtype=torch.float64) + 0.1
+        J2 = torch.rand(ca, cb, generator=g, dtype=torch.float64) + 0.1
+        la, _ = _cond_tables(J1)
+        _, lb = _cond_tables(J2)
+        o, r = RL_EDA.log_or_gap(la, lb)
+        pu, pv = torch.randperm(ca, generator=g), torch.randperm(cb, generator=g)
+        o2, r2 = RL_EDA.log_or_gap(la[pu][:, pv], lb[pu][:, pv])
+        assert torch.allclose(o, o2) and torch.allclose(r, r2)
+        # average over all reference modalities of the squared log OR gap
+        D = la - lb
+        tot = 0.0
+        for u0 in range(ca):
+            for v0 in range(cb):
+                d = D - D[u0:u0 + 1, :] - D[:, v0:v0 + 1] + D[u0, v0]
+                tot += (d ** 2).sum()
+        assert torch.allclose(o, tot / (ca * cb) / ((ca - 1) * (cb - 1)))
+        la1, lb1 = _cond_tables(J1)
+        assert RL_EDA.log_or_gap(la1, lb1)[0] < 1e-20
+
+
+def test_log_or_gap_binary_is_squared_lor_gap():
+    J1 = torch.tensor([[0.4, 0.1], [0.2, 0.3]], dtype=torch.float64)
+    J2 = torch.tensor([[0.1, 0.3], [0.3, 0.3]], dtype=torch.float64)
+    lor = lambda J: torch.log(J[0, 0] * J[1, 1] / (J[0, 1] * J[1, 0]))
+    la, _ = _cond_tables(J1)
+    _, lb = _cond_tables(J2)
+    o, r = RL_EDA.log_or_gap(la, lb)
+    assert torch.allclose(o, (lor(J1) - lor(J2)) ** 2)
+    assert torch.allclose(r, 0.5 * (lor(J1).abs() + lor(J2).abs()))
