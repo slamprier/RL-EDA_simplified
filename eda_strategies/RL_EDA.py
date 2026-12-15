@@ -81,6 +81,7 @@ import copy
 #   train_hidden: True (default) train all the layers; False only the output layer (original code of this repository);
 #                 "input" the input and output layers, hidden layers frozen (paper code, GoudetOlivier/RL-EDA)
 #   input_encoding: "onehot" (default; unknown variable -> 0 inputs) or "paper" (binary only: 1 input x*mask*2-1, unknown -> -1)
+#   no_context: if True, the generator always gets an empty context (control: product model, learned UMDA)
 #   binary_output: "softmax" (default, 2 logits) or "sigmoid" (binary only, 1 logit, as the paper code)
 #   share_params: one network shared by all variables (default, code of this repository) or one network per variable (standard version of the paper)
 #   optimizer   : "adam" (default: new Adam optimizer at each update, moments reset, as the paper) | "adam_keep" (one Adam
@@ -138,7 +139,7 @@ class RL_EDA(Abstract_EDA):
     def __init__(self, N,  lambda_,  device,  numberHiddenLayersG, nh,    nb_train, epsilon, learning_rate, dim_variables, activation,
                  gen_order="sigma", train_order="sigma", adv="old", surrogate="ratio_gen", kl_terms=None,
                  train_hidden=True, share_params=True, diagnostics=False, optimizer="adam", momentum=0.0,
-                 input_encoding="onehot", binary_output="softmax"):
+                 input_encoding="onehot", binary_output="softmax", no_context=False):
 
         Abstract_EDA.__init__(self, N, lambda_, device)
 
@@ -162,6 +163,7 @@ class RL_EDA(Abstract_EDA):
         self.share_params = share_params
         self.input_encoding = input_encoding
         self.binary_output = binary_output
+        self.no_context = bool(no_context)
         self.diagnostics = bool(diagnostics)
         assert optimizer in OPTIMIZERS, optimizer
         self.optimizer = optimizer
@@ -197,7 +199,7 @@ class RL_EDA(Abstract_EDA):
         self.orderGenerator = OrderGenerator(self.device,  nb_runs, self.lambda_, self.N).to(self.device)
 
         # Initializing value generator
-        self.generator = RL_EDA_generator((self.nb_runs, self.lambda_, self.N), self.nh,self.lambda_,numberHiddenLayersG=self.numberHiddenLayersG, device=self.device, cat_sizes= self.dim_variables, activation=self.activation, train_hidden=self.train_hidden, share_params=self.share_params, input_encoding=self.input_encoding, binary_output=self.binary_output).to(self.device)
+        self.generator = RL_EDA_generator((self.nb_runs, self.lambda_, self.N), self.nh,self.lambda_,numberHiddenLayersG=self.numberHiddenLayersG, device=self.device, cat_sizes= self.dim_variables, activation=self.activation, train_hidden=self.train_hidden, share_params=self.share_params, input_encoding=self.input_encoding, binary_output=self.binary_output, no_context=self.no_context).to(self.device)
 
         self.generator.reset_parameters()
 

@@ -22,7 +22,7 @@ DEFAULTS = dict(
     epsilon=0.001, nb_train=50, learning_rate=0.001, gen_order="sigma", train_order="sigma",
     adv="old", surrogate="ratio_gen", train_hidden=True, mu=3, rho=0.1,
     instances_dir="instances", diagnostics=False, input_encoding="onehot", binary_output="softmax",
-    optimizer="adam", momentum=0.0,
+    optimizer="adam", momentum=0.0, no_context=False,
 )
 # KL terms (see eda_strategies/RL_EDA.py): flat keys kl<j>_<key>, j = 1, 2, ... (more terms: kl3_beta=..., etc.).
 # Default: term 1 = beta 1 fixed, exact KL on the population, cross context (original code); term 2 = off
@@ -111,7 +111,7 @@ def run_experiment(type_problem, dim, type_instance, name_file=None, logger=None
         gen_order=p["gen_order"], train_order=p["train_order"], adv=p["adv"], surrogate=p["surrogate"],
         kl_terms=kl_terms_from_params(p), train_hidden=p["train_hidden"], share_params=p["share_params"],
         diagnostics=p["diagnostics"], input_encoding=p["input_encoding"], binary_output=p["binary_output"],
-        optimizer=p["optimizer"], momentum=p["momentum"])
+        optimizer=p["optimizer"], momentum=p["momentum"], no_context=p["no_context"])
 
     if type_problem == "QUBO":
         scores = get_Score_trajectoriesQUBO_cuda(strategy, N, p["nb_instances_test"], p["nb_restarts"], p["budget"],

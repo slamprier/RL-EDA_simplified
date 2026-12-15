@@ -170,7 +170,7 @@ class RL_EDA_generator(torch.nn.Module):
 
     def __init__(self, data_shape, nh, size_pop,  numberHiddenLayersG=1,
                  device="cuda:0", cat_sizes=None, activation="Tanh", train_hidden=True, share_params=True,
-                 input_encoding="onehot", binary_output="softmax"):
+                 input_encoding="onehot", binary_output="softmax", no_context=False):
         """Init the model.
 
         input_encoding (binary variables only; categorical variables always use the one-hot encoding):
@@ -191,6 +191,7 @@ class RL_EDA_generator(torch.nn.Module):
         paper's code, GoudetOlivier/RL-EDA, where the hidden layers are kept in a plain list).
         """
         super(RL_EDA_generator, self).__init__()
+        self.no_context = bool(no_context)
 
         self.size_pop = size_pop
 
@@ -256,6 +257,10 @@ class RL_EDA_generator(torch.nn.Module):
 
 
     def forward(self, data, mask_input , order_variables=None):
+
+        if self.no_context:
+            # control: every conditional sees an empty context (product model learned by the same surrogate)
+            mask_input = torch.zeros_like(mask_input)
 
         if (order_variables is not None):
 
