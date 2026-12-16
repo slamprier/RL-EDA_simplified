@@ -83,6 +83,9 @@ surrogate: ratio_gen             # ratio_gen | ratio_train | log
 #   est      : exact | k1 | marg (marginal consistency) | pair (marg + kappa * log odds ratio symmetry)
 #              (see RL_EDA.py)
 #   kappa    : weight of the log odds ratio part of est=pair
+#   or_norm  : est=pair, log odds ratio part: abs (squared gap) | rel (gap / (rho_a|b^2 + rho_b|a^2 + or_eps): no gain
+#              in shrinking both interactions toward 0)
+#   sched    : fixed coefficient: const | lin | geom (beta0 -> beta over the first `ramp` evaluations, then beta)
 #   est      : exact (exact KL per variable) | k1 (log pi_old(x_k|G) - log pi_theta(x_k|ctx), ctx cross or gen)
 # Old options: kl=full_cross -> {pop, exact, cross}; full_gen -> {pop, exact, gen}; full_train -> {pop, exact, train};
 # k1_cross -> {pop, k1, cross}; k1_gen -> {pop, k1, gen}; distill_gamma=g -> kl2 = {beta g, fresh, k1, cross}.
@@ -101,6 +104,11 @@ kl1_ent: 0.0
 kl1_ent_ctx: term
 kl1_ent_est: exact
 kl1_grad: k1
+kl1_or_norm: abs
+kl1_or_eps: 0.01
+kl1_sched: const
+kl1_beta0: 0.0
+kl1_ramp: 10000
 kl2_beta: 0.0
 kl2_mode: fixed
 kl2_target: 0.01
@@ -115,6 +123,11 @@ kl2_ent: 0.0
 kl2_ent_ctx: term
 kl2_ent_est: exact
 kl2_grad: k1
+kl2_or_norm: abs
+kl2_or_eps: 0.01
+kl2_sched: const
+kl2_beta0: 0.0
+kl2_ramp: 10000
 
 diagnostics: false               # log the model diagnostics in curve.csv (DIAG_COLS of utils/result_logger.py, README)
 

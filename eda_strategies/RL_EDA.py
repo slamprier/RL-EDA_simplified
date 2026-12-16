@@ -67,6 +67,13 @@ import copy
 #                            over u,v >= 1 of (rho_{a|b} - rho_{b|a})^2, whose gradient moves both interactions toward their
 #                            mean (not toward 0). 1 + 2C forwards per sample.
 #     kappa     : weight of the log odds ratio part of est=pair
+#     or_norm   : est=pair, log odds ratio part: "abs" -> (rho_{a|b} - rho_{b|a})^2 (default) | "rel" -> the same gap divided
+#                 by (rho_{a|b}^2 + rho_{b|a}^2 + or_eps) (double-centered norms, scaled as the gap): invariant to a common
+#                 scaling of the two interactions, so shrinking both toward 0 (the product model) no longer lowers it
+#     or_eps    : floor of the denominator of or_norm=rel
+#     sched     : fixed coefficient schedule: "const" (beta, default) | "lin" | "geom": beta0 -> beta over the first `ramp`
+#                 evaluations (lambda per update, the first generation included), linearly or geometrically, then beta
+#     beta0, ramp : start value and length (in evaluations) of the schedule (geom: beta0 > 0)
 #     M         : number of fresh samples (data=fresh)
 #     ent       : coefficient of an entropy bonus  + ent * H(pi_theta(.|ctx'))  (exact entropy per variable, mean over
 #                 runs, individuals and variables) on the same data and in the same context as the KL of the term
@@ -104,9 +111,11 @@ KL_EST = ("exact", "k1", "marg", "pair")
 ENT_CTX = ("term", "gen")
 ENT_EST = ("exact", "k1")
 NEW_GRAD = ("detach", "k1", "full")
+OR_NORMS = ("abs", "rel")
+SCHEDS = ("const", "lin", "geom")
 KL_TERM_DEFAULTS = dict(beta=1.0, mode="fixed", target=0.01, beta_min=0.01, beta_max=1000.0, data="pop", M=100,
                         est="exact", ctx="cross", kappa=1.0, ent=0.0, ent_ctx="term", ent_est="exact",
-                        grad="k1")
+                        grad="k1", or_norm="abs", or_eps=0.01, sched="const", beta0=0.0, ramp=10000)
 
 
 ## Checked copy of a KL term (missing keys take the values of KL_TERM_DEFAULTS)
@@ -127,10 +136,17 @@ def make_kl_term(term):
     assert t["data"] != "new" or (t["ctx"] == "cross" and t["mode"] == "fixed"), "data=new: ctx cross, mode fixed"
     assert t["est"] not in ("marg", "pair") or (t["data"] in ("pop", "fresh") and t["mode"] == "fixed"
                                                  and t["ent"] == 0), "est=marg/pair: data pop or fresh, mode fixed, no ent"
+    assert t["or_norm"] in OR_NORMS, t["or_norm"]
+    assert t["sched"] in SCHEDS, t["sched"]
+    assert t["or_norm"] == "abs" or t["est"] == "pair", "or_norm=rel: est=pair"
+    assert t["sched"] == "const" or t["mode"] == "fixed", "sched: mode fixed"
     assert float(t["beta"]) >= 0 and float(t["ent"]) >= 0 and int(t["M"]) >= 1, t
-    for k in ("beta", "target", "beta_min", "beta_max", "ent", "kappa"):
+    for k in ("beta", "target", "beta_min", "beta_max", "ent", "kappa", "or_eps", "beta0"):
         t[k] = float(t[k])
     t["M"] = int(t["M"])
+    t["ramp"] = int(t["ramp"])
+    assert t["sched"] != "geom" or (t["beta0"] > 0 and t["beta"] > 0), "sched=geom: beta0 > 0 and beta > 0"
+    assert t["sched"] == "const" or t["ramp"] > 0, "sched: ramp > 0"
     return t
 
 
@@ -212,12 +228,25 @@ class RL_EDA(Abstract_EDA):
         self.beta_runs = {j: torch.full((nb_runs,), t["beta"], device=self.device)
                           for j, t in self.kl_terms if t["mode"] == "adaptive"}
 
+        ## Evaluations done before the current update (schedules of the fixed coefficients)
+        self.nb_updates = 0
+
+    ## Coefficient of a fixed KL term at the current update (schedule sched: beta0 -> beta over `ramp` evaluations)
+    def scheduled_beta(self, t):
+
+        if t["sched"] == "const":
+            return t["beta"]
+        p = min(1.0, (self.nb_updates + 1) * self.lambda_ / t["ramp"])
+        if t["sched"] == "lin":
+            return t["beta0"] + (t["beta"] - t["beta0"]) * p
+        return t["beta0"] * (t["beta"] / t["beta0"]) ** p
+
     ## Current coefficient of KL term j for each run (numpy, nb_runs)
     def current_beta(self, j):
 
         if j in self.beta_runs:
             return self.beta_runs[j].cpu().numpy()
-        return np.full(self.nb_runs, dict(self.kl_terms)[j]["beta"])
+        return np.full(self.nb_runs, self.scheduled_beta(dict(self.kl_terms)[j]))
 
     ## Thresholding of probabilities in [epsilon, 1 - epsilon], then renormalization.
     ## The renormalization makes the probabilities used in ratios, log-probabilities and KLs equal to the
@@ -432,7 +461,7 @@ class RL_EDA(Abstract_EDA):
     ## Returns per run (nb_runs): the marginal part (mean of the two pivots), the squared log odds ratio mismatch
     ## (mean over u,v >= 1), and the mean |rho| of the two sides (strength of the learned pair interaction)
     @staticmethod
-    def log_or_gap(la, lb):
+    def log_or_gap(la, lb, eps=None):
         """Interaction gap between two C_a x C_b tables of log conditionals, indexed [u, v]:
         la[u, v] = log pi(a=u | c, b=v), lb[u, v] = log pi(b=v | c, a=u).
         Each table is double-centered (rows and columns), which removes the marginal terms and keeps
@@ -445,10 +474,13 @@ class RL_EDA(Abstract_EDA):
         s = 4.0 / ((ca - 1) * (cb - 1))
         za, zb = dc(la), dc(lb)
         orr = s * ((za - zb) ** 2).sum((-1, -2))
-        rho = 0.5 * ((s * (za ** 2).sum((-1, -2))).sqrt() + (s * (zb ** 2).sum((-1, -2))).sqrt())
+        na, nb = s * (za ** 2).sum((-1, -2)), s * (zb ** 2).sum((-1, -2))
+        rho = 0.5 * (na.sqrt() + nb.sqrt())
+        if eps is not None:                      # or_norm=rel: gap relative to the two interaction strengths
+            orr = orr / (na + nb + eps)
         return orr, rho
 
-    def pair_consistency(self, x):
+    def pair_consistency(self, x, or_eps=None):
 
         R, L, N = x.shape
         dev = x.device
@@ -482,7 +514,7 @@ class RL_EDA(Abstract_EDA):
             return T.gather(3, k.view(R, L, 1, 1, 1).expand(R, L, C, 1, C)).squeeze(3)
         la = torch.log(take(A, ia))          # la[v, u] = log pi(a=u | c, b=v)
         lb = torch.log(take(B, ib))          # lb[u, v] = log pi(b=v | c, a=u)
-        orr, rho = self.log_or_gap(la.transpose(-1, -2), lb)
+        orr, rho = self.log_or_gap(la.transpose(-1, -2), lb, eps=or_eps)
         return marg.mean(1), orr.mean(1), rho.mean(1)
 
     def updateDistribution(self, solutionList, scoreList):
@@ -608,10 +640,10 @@ class RL_EDA(Abstract_EDA):
                     if t["est"] == "marg":
                         val = self.marg_consistency(x)
                     else:
-                        m_, o_, r_ = self.pair_consistency(x)
+                        m_, o_, r_ = self.pair_consistency(x, or_eps=t["or_eps"] if t["or_norm"] == "rel" else None)
                         val = m_ + t["kappa"] * o_
                     term_vals.setdefault(j, []).append(val.detach())
-                    global_loss = global_loss - t["beta"] * val.mean()
+                    global_loss = global_loss - self.scheduled_beta(t) * val.mean()
                     continue
                 if t["data"] == "pop":
                     x = target
@@ -658,7 +690,7 @@ class RL_EDA(Abstract_EDA):
 
                 ## fixed coefficient: same scalar for every run; adaptive: one coefficient per run (separate parameters)
                 if t["mode"] == "fixed":
-                    global_loss = global_loss - t["beta"] * kl_el.mean()
+                    global_loss = global_loss - self.scheduled_beta(t) * kl_el.mean()
                 else:
                     global_loss = global_loss - (self.beta_runs[j] * kl_el.mean((1, 2))).mean()
 
@@ -744,3 +776,5 @@ class RL_EDA(Abstract_EDA):
             if diag_update:
                 self.last_update_diag = {k: (v.cpu().numpy() if torch.is_tensor(v) else v) for k, v in upd.items()}
             self.log_update = False
+
+        self.nb_updates += 1
