@@ -331,6 +331,15 @@ class RL_EDA(Abstract_EDA):
             lp1 = torch.log(p1.gather(3, idx).squeeze(3))
             lp2 = torch.log(p2.gather(3, idx).squeeze(3))
             out = {"order_kl": (lp1 - lp2).sum(2).mean(1), "ctx_tv": 0.5 * (p1 - p2).abs().sum(3).mean((1, 2))}
+            ## order_kl_gen: same k1 estimate with x ~ pi_theta in the generation order, evaluated in a random order:
+            ## KL(pi_theta(.|gen order) || pi_theta(.|sigma)) (= order_kl in distribution when the generation order is sigma)
+            ordg, maskg = self.get_generation_order()
+            xg = self.sample_with_order(ordg, maskg)
+            _, mask3 = self.orderGenerator.get_order()
+            idg = xg.unsqueeze(3).long()
+            lg = torch.log(self.clip_probas(self.generator(xg, maskg)).gather(3, idg).squeeze(3))
+            l3 = torch.log(self.clip_probas(self.generator(xg, mask3)).gather(3, idg).squeeze(3))
+            out["order_kl_gen"] = (lg - l3).sum(2).mean(1)
 
             H_cond, ctx_use, m_sum, H_rank = 0., 0., 0., 0.
             for _ in range(n_chunks):
