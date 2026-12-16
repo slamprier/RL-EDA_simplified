@@ -67,6 +67,14 @@ import copy
 #                            over u,v >= 1 of (rho_{a|b} - rho_{b|a})^2, whose gradient moves both interactions toward their
 #                            mean (not toward 0). 1 + 2C forwards per sample.
 #     kappa     : weight of the log odds ratio part of est=pair
+#     marg_w    : weight of the marginal part of est=pair (default 1; 0 = log odds ratio part only)
+#     or_mode   : log odds ratio part of est=pair, with D = double-centered tables (in binary: the LORs):
+#                 "abs" (default) s * |D_a|b - D_b|a|^2 = (LOR_a|b - LOR_b|a)^2 ; gradient on both sides. Quadratic in
+#                       the scale of the interactions: shrinking both lowers it, hence a drift toward the product model;
+#                 "rel" |D_a|b - D_b|a|^2 / (|D_a|b|^2 + |D_b|a|^2 + eps/s): scale invariant, only the agreement counts;
+#                 "up"  s * |D_weak - sg(D_strong)|^2, strong = the side with the larger |D|: only the weaker interaction
+#                       moves, toward the stronger one (more consistent context, never less)
+#     or_eps    : eps of or_mode=rel, in squared LOR units (binary: (LOR_a|b - LOR_b|a)^2 / (LOR_a|b^2 + LOR_b|a^2 + eps))
 #     M         : number of fresh samples (data=fresh)
 #     ent       : coefficient of an entropy bonus  + ent * H(pi_theta(.|ctx'))  (exact entropy per variable, mean over
 #                 runs, individuals and variables) on the same data and in the same context as the KL of the term
@@ -101,12 +109,13 @@ KL_MODES = ("fixed", "adaptive")
 KL_DATA = ("pop", "fresh", "new")
 KL_CTX = ("cross", "gen", "train")
 KL_EST = ("exact", "k1", "marg", "pair")
+OR_MODES = ("abs", "rel", "up")
 ENT_CTX = ("term", "gen")
 ENT_EST = ("exact", "k1")
 NEW_GRAD = ("detach", "k1", "full")
 KL_TERM_DEFAULTS = dict(beta=1.0, mode="fixed", target=0.01, beta_min=0.01, beta_max=1000.0, data="pop", M=100,
                         est="exact", ctx="cross", kappa=1.0, ent=0.0, ent_ctx="term", ent_est="exact",
-                        grad="k1")
+                        grad="k1", marg_w=1.0, or_mode="abs", or_eps=0.01)
 
 
 ## Checked copy of a KL term (missing keys take the values of KL_TERM_DEFAULTS)
@@ -122,13 +131,14 @@ def make_kl_term(term):
     assert t["ent_ctx"] in ENT_CTX, t["ent_ctx"]
     assert t["ent_est"] in ENT_EST, t["ent_est"]
     assert t["grad"] in NEW_GRAD, t["grad"]
+    assert t["or_mode"] in OR_MODES, t["or_mode"]
     assert t["ent_est"] == "exact" or (t["data"] == "new" and t["ent_ctx"] == "gen"), "ent_est=k1: data=new, ent_ctx=gen"
     assert not (t["est"] == "k1" and t["ctx"] == "train"), "k1 estimator: ctx must be cross or gen"
     assert t["data"] != "new" or (t["ctx"] == "cross" and t["mode"] == "fixed"), "data=new: ctx cross, mode fixed"
     assert t["est"] not in ("marg", "pair") or (t["data"] in ("pop", "fresh") and t["mode"] == "fixed"
                                                  and t["ent"] == 0), "est=marg/pair: data pop or fresh, mode fixed, no ent"
     assert float(t["beta"]) >= 0 and float(t["ent"]) >= 0 and int(t["M"]) >= 1, t
-    for k in ("beta", "target", "beta_min", "beta_max", "ent", "kappa"):
+    for k in ("beta", "target", "beta_min", "beta_max", "ent", "kappa", "marg_w", "or_eps"):
         t[k] = float(t[k])
     t["M"] = int(t["M"])
     return t
@@ -432,23 +442,36 @@ class RL_EDA(Abstract_EDA):
     ## Returns per run (nb_runs): the marginal part (mean of the two pivots), the squared log odds ratio mismatch
     ## (mean over u,v >= 1), and the mean |rho| of the two sides (strength of the learned pair interaction)
     @staticmethod
-    def log_or_gap(la, lb):
+    def log_or_gap(la, lb, mode="abs", eps=0.01):
         """Interaction gap between two C_a x C_b tables of log conditionals, indexed [u, v]:
         la[u, v] = log pi(a=u | c, b=v), lb[u, v] = log pi(b=v | c, a=u).
         Each table is double-centered (rows and columns), which removes the marginal terms and keeps
         only the interaction; this equals averaging the squared log odds ratio gap over all reference
         modalities (u0, v0), so it does not depend on the labelling of the modalities.
-        Scaled by 4 / ((C_a - 1)(C_b - 1)): in binary, orr = (LOR_a|b - LOR_b|a)^2 and rho = |LOR|."""
+        Scaled by 4 / ((C_a - 1)(C_b - 1)): in binary, orr = (LOR_a|b - LOR_b|a)^2 and rho = |LOR|.
+        mode "rel": orr / (|LOR_a|b|^2 + |LOR_b|a|^2 + eps) (scale invariant); "up": the weaker side is pulled toward
+        the detached stronger one (see or_mode in the header)."""
         def dc(T):
             return T - T.mean(-1, keepdim=True) - T.mean(-2, keepdim=True) + T.mean((-1, -2), keepdim=True)
         ca, cb = la.shape[-2], la.shape[-1]
         s = 4.0 / ((ca - 1) * (cb - 1))
         za, zb = dc(la), dc(lb)
-        orr = s * ((za - zb) ** 2).sum((-1, -2))
-        rho = 0.5 * ((s * (za ** 2).sum((-1, -2))).sqrt() + (s * (zb ** 2).sum((-1, -2))).sqrt())
+        na, nb = s * (za ** 2).sum((-1, -2)), s * (zb ** 2).sum((-1, -2))
+        rho = 0.5 * (na.sqrt() + nb.sqrt())
+        if mode == "abs":
+            orr = s * ((za - zb) ** 2).sum((-1, -2))
+        elif mode == "rel":
+            orr = s * ((za - zb) ** 2).sum((-1, -2)) / (na + nb + eps)
+        elif mode == "up":
+            a_strong = (na >= nb).unsqueeze(-1).unsqueeze(-1)
+            weak = torch.where(a_strong, zb, za)
+            strong = torch.where(a_strong, za, zb).detach()
+            orr = s * ((weak - strong) ** 2).sum((-1, -2))
+        else:
+            raise ValueError(mode)
         return orr, rho
 
-    def pair_consistency(self, x):
+    def pair_consistency(self, x, or_mode="abs", or_eps=0.01):
 
         R, L, N = x.shape
         dev = x.device
@@ -482,7 +505,7 @@ class RL_EDA(Abstract_EDA):
             return T.gather(3, k.view(R, L, 1, 1, 1).expand(R, L, C, 1, C)).squeeze(3)
         la = torch.log(take(A, ia))          # la[v, u] = log pi(a=u | c, b=v)
         lb = torch.log(take(B, ib))          # lb[u, v] = log pi(b=v | c, a=u)
-        orr, rho = self.log_or_gap(la.transpose(-1, -2), lb)
+        orr, rho = self.log_or_gap(la.transpose(-1, -2), lb, or_mode, or_eps)
         return marg.mean(1), orr.mean(1), rho.mean(1)
 
     def updateDistribution(self, solutionList, scoreList):
@@ -608,8 +631,8 @@ class RL_EDA(Abstract_EDA):
                     if t["est"] == "marg":
                         val = self.marg_consistency(x)
                     else:
-                        m_, o_, r_ = self.pair_consistency(x)
-                        val = m_ + t["kappa"] * o_
+                        m_, o_, r_ = self.pair_consistency(x, t["or_mode"], t["or_eps"])
+                        val = t["marg_w"] * m_ + t["kappa"] * o_
                     term_vals.setdefault(j, []).append(val.detach())
                     global_loss = global_loss - t["beta"] * val.mean()
                     continue

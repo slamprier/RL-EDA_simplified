@@ -118,3 +118,24 @@ def test_log_or_gap_binary_is_squared_lor_gap():
     o, r = RL_EDA.log_or_gap(la, lb)
     assert torch.allclose(o, (lor(J1) - lor(J2)) ** 2)
     assert torch.allclose(r, 0.5 * (lor(J1).abs() + lor(J2).abs()))
+
+
+def test_log_or_gap_rel_scale_invariant_and_up_moves_weak_side_only():
+    J1 = torch.tensor([[0.4, 0.1], [0.2, 0.3]], dtype=torch.float64)
+    J2 = torch.tensor([[0.1, 0.3], [0.3, 0.3]], dtype=torch.float64)
+    la, _ = _cond_tables(J1)
+    _, lb = _cond_tables(J2)
+    lor = lambda J: torch.log(J[0, 0] * J[1, 1] / (J[0, 1] * J[1, 0]))
+    o, _ = RL_EDA.log_or_gap(la, lb, "rel", 0.0)
+    assert torch.allclose(o, (lor(J1) - lor(J2)) ** 2 / (lor(J1) ** 2 + lor(J2) ** 2))
+    o2, _ = RL_EDA.log_or_gap(3 * la, 3 * lb, "rel", 0.0)       # scaling both interactions: unchanged
+    assert torch.allclose(o, o2)
+    oa, _ = RL_EDA.log_or_gap(3 * la, 3 * lb, "abs")             # abs: quadratic in the scale
+    assert torch.allclose(oa, 9 * RL_EDA.log_or_gap(la, lb, "abs")[0])
+    la_ = la.clone().requires_grad_(True)
+    lb_ = lb.clone().requires_grad_(True)
+    ou, _ = RL_EDA.log_or_gap(la_, lb_, "up")
+    assert torch.allclose(ou, (lor(J1) - lor(J2)) ** 2)
+    ou.backward()
+    strong_a = lor(J1).abs() >= lor(J2).abs()
+    assert (la_.grad.abs().sum() == 0) == bool(strong_a) and (lb_.grad.abs().sum() == 0) == (not bool(strong_a))
