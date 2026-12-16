@@ -74,6 +74,11 @@ import copy
 #                 "rel" |D_a|b - D_b|a|^2 / (|D_a|b|^2 + |D_b|a|^2 + eps/s): scale invariant, only the agreement counts;
 #                 "up"  s * |D_weak - sg(D_strong)|^2, strong = the side with the larger |D|: only the weaker interaction
 #                       moves, toward the stronger one (more consistent context, never less)
+#     pair_ctx  : how est=pair picks the context and the pivots: "random" (default) a fresh uniform order pi per sample
+#                 and epoch, c = x_{pi<t}, a = pi_t, b = pi_{t+1}; "gen" the generation order of each sample (from its
+#                 generation mask): c = prefix of length t, a, b = the next two variables of that order, i.e. the
+#                 generation path a->b vs the swap of two adjacent variables b->a (the contexts actually used to sample,
+#                 relevant for a fixed generation order delta)
 #     or_eps    : eps of or_mode=rel, in squared LOR units (binary: (LOR_a|b - LOR_b|a)^2 / (LOR_a|b^2 + LOR_b|a^2 + eps))
 #     M         : number of fresh samples (data=fresh)
 #     ent       : coefficient of an entropy bonus  + ent * H(pi_theta(.|ctx'))  (exact entropy per variable, mean over
@@ -110,12 +115,14 @@ KL_DATA = ("pop", "fresh", "new")
 KL_CTX = ("cross", "gen", "train")
 KL_EST = ("exact", "k1", "marg", "pair")
 OR_MODES = ("abs", "rel", "up")
+PAIR_CTX = ("random", "gen")
 ENT_CTX = ("term", "gen")
 ENT_EST = ("exact", "k1")
 NEW_GRAD = ("detach", "k1", "full")
 KL_TERM_DEFAULTS = dict(beta=1.0, mode="fixed", target=0.01, beta_min=0.01, beta_max=1000.0, data="pop", M=100,
                         est="exact", ctx="cross", kappa=1.0, ent=0.0, ent_ctx="term", ent_est="exact",
-                        grad="k1", marg_w=1.0, or_mode="abs", or_eps=0.01)
+                        grad="k1", marg_w=1.0, or_mode="abs", or_eps=0.01,
+                        pair_ctx="random")
 
 
 ## Checked copy of a KL term (missing keys take the values of KL_TERM_DEFAULTS)
@@ -132,6 +139,8 @@ def make_kl_term(term):
     assert t["ent_est"] in ENT_EST, t["ent_est"]
     assert t["grad"] in NEW_GRAD, t["grad"]
     assert t["or_mode"] in OR_MODES, t["or_mode"]
+    assert t["pair_ctx"] in PAIR_CTX, t["pair_ctx"]
+    assert t["pair_ctx"] == "random" or t["est"] == "pair", "pair_ctx=gen: est=pair"
     assert t["ent_est"] == "exact" or (t["data"] == "new" and t["ent_ctx"] == "gen"), "ent_est=k1: data=new, ent_ctx=gen"
     assert not (t["est"] == "k1" and t["ctx"] == "train"), "k1 estimator: ctx must be cross or gen"
     assert t["data"] != "new" or (t["ctx"] == "cross" and t["mode"] == "fixed"), "data=new: ctx cross, mode fixed"
@@ -471,12 +480,16 @@ class RL_EDA(Abstract_EDA):
             raise ValueError(mode)
         return orr, rho
 
-    def pair_consistency(self, x, or_mode="abs", or_eps=0.01):
+    def pair_consistency(self, x, or_mode="abs", or_eps=0.01, gen_mask=None):
 
         R, L, N = x.shape
         dev = x.device
         x = x.float()
-        order = torch.argsort(torch.rand(R, L, N, device=dev), dim=-1)
+        if gen_mask is None:
+            order = torch.argsort(torch.rand(R, L, N, device=dev), dim=-1)
+        else:
+            # generation order of each sample: rank of k = size of its context (mask[..., w, k] = 1 <=> w in ctx of k)
+            order = torch.argsort(gen_mask.sum(-2), dim=-1)
         rank = torch.argsort(order, dim=-1)
         t = torch.randint(0, N - 1, (R, L, 1), device=dev)
         in_c = rank < t
@@ -627,11 +640,15 @@ class RL_EDA(Abstract_EDA):
             for j, t in self.kl_terms:
 
                 if t["est"] in ("marg", "pair"):
-                    x = target if t["data"] == "pop" else pools[j][epoch % len(pools[j])][0]
+                    if t["data"] == "pop":
+                        x, mask_x = target, sorted_mask_gen
+                    else:
+                        x, mask_x = pools[j][epoch % len(pools[j])][:2]
                     if t["est"] == "marg":
                         val = self.marg_consistency(x)
                     else:
-                        m_, o_, r_ = self.pair_consistency(x, t["or_mode"], t["or_eps"])
+                        m_, o_, r_ = self.pair_consistency(x, t["or_mode"], t["or_eps"],
+                                                           mask_x if t["pair_ctx"] == "gen" else None)
                         val = t["marg_w"] * m_ + t["kappa"] * o_
                     term_vals.setdefault(j, []).append(val.detach())
                     global_loss = global_loss - t["beta"] * val.mean()

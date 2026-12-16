@@ -139,3 +139,24 @@ def test_log_or_gap_rel_scale_invariant_and_up_moves_weak_side_only():
     ou.backward()
     strong_a = lor(J1).abs() >= lor(J2).abs()
     assert (la_.grad.abs().sum() == 0) == bool(strong_a) and (lb_.grad.abs().sum() == 0) == (not bool(strong_a))
+
+
+def test_pair_ctx_gen_uses_generation_order():
+    torch.manual_seed(3)
+    R, L, N = 3, 5, 12
+    x = torch.randint(0, 2, (R, L, N)).float()
+    delta = torch.triu(torch.ones(N, N), diagonal=1).expand(R, L, N, N)   # mask[w, k] = 1 <=> w < k (order delta)
+    obj = types.SimpleNamespace(generator=MixtureGen(N), clip_probas=lambda p: p, log_or_gap=RL_EDA.log_or_gap)
+    m, o, r = RL_EDA.pair_consistency(obj, x, "abs", 0.01, delta)
+    assert m.abs().max() < 1e-5 and o.abs().max() < 1e-6 and (r > 1e-3).all()
+    # with the generation order delta, every context c is a prefix x_{<t}
+    seen = []
+    class Spy(MixtureGen):
+        def forward(self, data, mask):
+            seen.append(mask[..., :, 0].clone())          # mask[..., w, k] identical for all k here
+            return super().forward(data, mask)
+    obj.generator = Spy(N)
+    RL_EDA.pair_consistency(obj, x, "abs", 0.01, delta)
+    c = seen[0] > 0                                       # first forward: the context c alone, R x L x N
+    t = c.sum(-1, keepdim=True)
+    assert torch.equal(c, torch.arange(N).expand(R, L, N) < t)
