@@ -79,6 +79,14 @@ import copy
 #                 generation mask): c = prefix of length t, a, b = the next two variables of that order, i.e. the
 #                 generation path a->b vs the swap of two adjacent variables b->a (the contexts actually used to sample,
 #                 relevant for a fixed generation order delta)
+#     gate      : est=pair with mode=adaptive: per-run coefficient driven, before each update, by measures on the
+#                 population (no extra sampling): okl = k1 estimate of KL(pi_old(.|sigma_G) || pi_old(.|random order)) per
+#                 variable, ctx = mean KL(pi_old(.|sigma_G ctx) || pi_old(.|empty ctx)) (ctx_use), both smoothed per run
+#                 (EMA 0.8). "okl": beta x2 if okl > 1.5 target, /2 if okl < target / 1.5 (tolerated incoherence);
+#                 "ctx": beta x2 if ctx > 1.5 target, /2 if ctx < target / 1.5 (context use held near the target: a
+#                 Lagrange-like trade-off point instead of the drift to a product model); "ratio": r = ctx / okl, beta x2 if
+#                 r < target / 1.5 (too much incoherence for the context used), /2 if r > 1.5 target; clamped to
+#                 [beta_min, beta_max] (beta_min small = term almost off)
 #     or_eps    : eps of or_mode=rel, in squared LOR units (binary: (LOR_a|b - LOR_b|a)^2 / (LOR_a|b^2 + LOR_b|a^2 + eps))
 #     M         : number of fresh samples (data=fresh)
 #     ent       : coefficient of an entropy bonus  + ent * H(pi_theta(.|ctx'))  (exact entropy per variable, mean over
@@ -116,13 +124,14 @@ KL_CTX = ("cross", "gen", "train")
 KL_EST = ("exact", "k1", "marg", "pair")
 OR_MODES = ("abs", "rel", "up")
 PAIR_CTX = ("random", "gen")
+GATES = ("okl", "ctx", "ratio")
 ENT_CTX = ("term", "gen")
 ENT_EST = ("exact", "k1")
 NEW_GRAD = ("detach", "k1", "full")
 KL_TERM_DEFAULTS = dict(beta=1.0, mode="fixed", target=0.01, beta_min=0.01, beta_max=1000.0, data="pop", M=100,
                         est="exact", ctx="cross", kappa=1.0, ent=0.0, ent_ctx="term", ent_est="exact",
                         grad="k1", marg_w=1.0, or_mode="abs", or_eps=0.01,
-                        pair_ctx="random")
+                        pair_ctx="random", gate="okl")
 
 
 ## Checked copy of a KL term (missing keys take the values of KL_TERM_DEFAULTS)
@@ -144,8 +153,10 @@ def make_kl_term(term):
     assert t["ent_est"] == "exact" or (t["data"] == "new" and t["ent_ctx"] == "gen"), "ent_est=k1: data=new, ent_ctx=gen"
     assert not (t["est"] == "k1" and t["ctx"] == "train"), "k1 estimator: ctx must be cross or gen"
     assert t["data"] != "new" or (t["ctx"] == "cross" and t["mode"] == "fixed"), "data=new: ctx cross, mode fixed"
-    assert t["est"] not in ("marg", "pair") or (t["data"] in ("pop", "fresh") and t["mode"] == "fixed"
-                                                 and t["ent"] == 0), "est=marg/pair: data pop or fresh, mode fixed, no ent"
+    assert t["est"] not in ("marg", "pair") or (t["data"] in ("pop", "fresh") and t["ent"] == 0
+                                                 and (t["mode"] == "fixed" or t["est"] == "pair")), \
+        "est=marg/pair: data pop or fresh, no ent; marg: mode fixed"
+    assert t["gate"] in GATES, t["gate"]
     assert float(t["beta"]) >= 0 and float(t["ent"]) >= 0 and int(t["M"]) >= 1, t
     for k in ("beta", "target", "beta_min", "beta_max", "ent", "kappa", "marg_w", "or_eps"):
         t[k] = float(t[k])
@@ -230,6 +241,7 @@ class RL_EDA(Abstract_EDA):
         ## Per-run coefficient of each adaptive KL term, initialized at its beta
         self.beta_runs = {j: torch.full((nb_runs,), t["beta"], device=self.device)
                           for j, t in self.kl_terms if t["mode"] == "adaptive"}
+        self.gate_ema = None
 
     ## Current coefficient of KL term j for each run (numpy, nb_runs)
     def current_beta(self, j):
@@ -604,6 +616,33 @@ class RL_EDA(Abstract_EDA):
                     else:
                         probes[j] = (x0, m0, p0, m0, p0)
 
+        ## Gated coefficients of the adaptive pair terms (gate okl | ratio), from measures on the population
+        gated = [(j, t) for j, t in self.kl_terms if t["est"] == "pair" and t["mode"] == "adaptive"]
+        if gated:
+            with torch.no_grad():
+                idx_t = target.unsqueeze(3).long()
+                lp_rand = torch.log(old_fresh_dist.gather(3, idx_t).squeeze(3))
+                okl_v = (torch.log(proba_action_init.data) - lp_rand).mean((1, 2))           # per run, per variable
+                p_empty = self.clip_probas(self.generator(input_pop.data, torch.zeros_like(sorted_mask_gen)))
+                ctx_v = kl_divergence(Categorical(probs=init_distributions), Categorical(probs=p_empty)).mean((1, 2))
+                if getattr(self, "gate_ema", None) is None or self.gate_ema[0].shape != okl_v.shape:
+                    self.gate_ema = (okl_v, ctx_v)
+                else:
+                    self.gate_ema = (0.8 * self.gate_ema[0] + 0.2 * okl_v, 0.8 * self.gate_ema[1] + 0.2 * ctx_v)
+                okl_v, ctx_v = self.gate_ema
+                self.last_gate = {"okl_v": okl_v, "ctx_v": ctx_v}
+                for j, t in gated:
+                    b = self.beta_runs[j]
+                    if t["gate"] == "okl":
+                        up, down = okl_v > 1.5 * t["target"], okl_v < t["target"] / 1.5
+                    elif t["gate"] == "ctx":
+                        up, down = ctx_v > 1.5 * t["target"], ctx_v < t["target"] / 1.5
+                    else:
+                        r = ctx_v / okl_v.clamp_min(1e-8)
+                        up, down = r < t["target"] / 1.5, r > 1.5 * t["target"]
+                    b = torch.where(up, b * 2, torch.where(down, b / 2, b))
+                    self.beta_runs[j] = b.clamp(t["beta_min"], t["beta_max"])
+
         pbar = range(self.nb_train)
 
 
@@ -660,7 +699,8 @@ class RL_EDA(Abstract_EDA):
                                                            mask_x if t["pair_ctx"] == "gen" else None)
                         val = t["marg_w"] * m_ + t["kappa"] * o_
                     term_vals.setdefault(j, []).append(val.detach())
-                    global_loss = global_loss - t["beta"] * val.mean()
+                    b_j = self.beta_runs[j] if j in self.beta_runs else t["beta"]
+                    global_loss = global_loss - (b_j * val).mean()
                     continue
                 if t["data"] == "pop":
                     x = target

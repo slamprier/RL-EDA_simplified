@@ -87,6 +87,7 @@ surrogate: ratio_gen             # ratio_gen | ratio_train | log
 #   or_mode  : abs (LOR gap^2) | rel (LOR gap^2 / (LOR_a|b^2 + LOR_b|a^2 + or_eps), scale invariant) | up (weaker LOR pulled toward the detached stronger one)
 #   or_eps   : eps of or_mode=rel (squared LOR units)
 #   pair_ctx : random (uniform random order per sample) | gen (prefix + next two variables of the generation order)
+#   gate     : est=pair + mode=adaptive: per-run beta driven by okl (target = tolerated order_kl per variable) | ctx (target = ctx_use held) | ratio (target = ctx_use / order_kl per variable)
 #   est      : exact (exact KL per variable) | k1 (log pi_old(x_k|G) - log pi_theta(x_k|ctx), ctx cross or gen)
 # Old options: kl=full_cross -> {pop, exact, cross}; full_gen -> {pop, exact, gen}; full_train -> {pop, exact, train};
 # k1_cross -> {pop, k1, cross}; k1_gen -> {pop, k1, gen}; distill_gamma=g -> kl2 = {beta g, fresh, k1, cross}.
@@ -105,6 +106,7 @@ kl1_marg_w: 1.0
 kl1_or_mode: abs
 kl1_or_eps: 0.01
 kl1_pair_ctx: random
+kl1_gate: okl
 kl1_ent: 0.0
 kl1_ent_ctx: term
 kl1_ent_est: exact
@@ -123,6 +125,7 @@ kl2_marg_w: 1.0
 kl2_or_mode: abs
 kl2_or_eps: 0.01
 kl2_pair_ctx: random
+kl2_gate: okl
 kl2_ent: 0.0
 kl2_ent_ctx: term
 kl2_ent_est: exact
