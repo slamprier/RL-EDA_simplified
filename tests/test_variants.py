@@ -103,7 +103,7 @@ def test_generation_training_consistency():
 def test_binary_encodings():
     """Binary variables with the paper's input encoding (1 input x*mask*2-1, unknown -> -1) and / or sigmoid output:
     probabilities sum to 1, generation and training paths agree, input sizes are n (paper) or 2n (onehot)."""
-    for enc, out, share in itertools.product(("onehot", "paper"), ("softmax", "sigmoid"), (True, False)):
+    for enc, out, share in itertools.product(("onehot", "onehot01", "paper"), ("softmax", "sigmoid"), (True, False)):
         torch.manual_seed(0)
         s = RL_EDA(8, 6, DEVICE, 1, 16, 2, 0.001, 0.001, [2] * 8, "Tanh", share_params=share,
                    train_hidden="input", input_encoding=enc, binary_output=out)
@@ -133,7 +133,7 @@ def test_binary_encodings():
                 a = s.generator(torch.zeros((3, 6, 8)), m)           # empty contexts
                 b = s.generator(torch.zeros((3, 6, 8)), m + 1 - torch.eye(8, dtype=torch.long))   # all others known = 0
             assert torch.allclose(a, b), "paper encoding: unknown must equal known 0"
-    print("binary encodings (onehot / paper) x outputs (softmax / sigmoid) x share_params: OK")
+    print("binary encodings (onehot / onehot01 / paper) x outputs (softmax / sigmoid) x share_params: OK")
 
 
 def test_ratio_train_is_one_at_start():

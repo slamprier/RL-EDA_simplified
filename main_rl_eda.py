@@ -54,7 +54,7 @@ if __name__ == '__main__':
         for k, v in term.items():
             parser.add_argument('--kl%d_%s' % (j, k), type=type(v), default=v,
                                 help='KL term %d: %s (beta 0 = off; mode fixed|adaptive; data pop|fresh; est exact|k1; ctx cross|gen|train)' % (j, k))
-    parser.add_argument('--input_encoding', type=str, default="onehot", choices=["onehot", "paper"], help='binary variables: onehot (2 inputs, unknown -> 0) or paper (1 input x*mask*2-1, unknown -> -1, paper code)')
+    parser.add_argument('--input_encoding', type=str, default="onehot", choices=["onehot", "onehot01", "paper"], help='binary variables: onehot (2 inputs +-1, unknown -> 0), onehot01 (one-hot in {0,1}, unknown -> 0) or paper (1 input x*mask*2-1, unknown -> -1, paper code)')
     parser.add_argument('--binary_output', type=str, default="softmax", choices=["softmax", "sigmoid"], help='binary variables: softmax over 2 logits or sigmoid of 1 logit (paper code)')
     parser.add_argument('--train_hidden', type=str, default="true", choices=["true", "false", "input"], help='true: train all the layers of the generator; false: only the output layer (original code of this repository); input: input and output layers, hidden layers frozen (paper code)')
     parser.add_argument('--tag', type=str, default="", help='optional tag added to the result file name')

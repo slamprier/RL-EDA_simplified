@@ -175,6 +175,10 @@ class RL_EDA_generator(torch.nn.Module):
 
         input_encoding (binary variables only; categorical variables always use the one-hot encoding):
             "onehot": 2 inputs per variable, one_hot(x) * 2 - 1 for a known variable, (0, 0) for an unknown one;
+            "onehot01": max_cat inputs per variable, one_hot(x) in {0, 1} for a known variable, all 0 for an unknown one
+                     (unlike "onehot", whose binary inputs are +-(1, -1), the first layer can then tell a known variable
+                     from an unknown one independently of its value; for categorical variables, C >= 3, it is a linear
+                     reparametrization of "onehot"; applies to every variable);
             "paper": 1 input per variable, x * mask * 2 - 1, i.e. +1 / -1 for a known x = 1 / 0 and -1 for an unknown
                      variable (code of the paper, GoudetOlivier/RL-EDA, binary problems).
         binary_output (binary variables only): "softmax" (2 logits per variable) or "sigmoid" (1 logit z,
@@ -212,8 +216,9 @@ class RL_EDA_generator(torch.nn.Module):
         self.sizes = cat_sizes
 
         self.max_cat_size = max(cat_sizes)
-        if input_encoding not in ("onehot", "paper"):
-            raise ValueError("input_encoding must be onehot or paper, not %r" % input_encoding)
+        if input_encoding not in ("onehot", "onehot01", "paper"):
+            raise ValueError("input_encoding must be onehot, onehot01 or paper, not %r" % input_encoding)
+        self.onehot01 = input_encoding == "onehot01"
         if binary_output not in ("softmax", "sigmoid"):
             raise ValueError("binary_output must be softmax or sigmoid, not %r" % binary_output)
         binary = self.max_cat_size == 2
@@ -256,6 +261,11 @@ class RL_EDA_generator(torch.nn.Module):
 
 
 
+    def encode_onehot(self, data):
+        # one-hot of the values, in {-1, +1} ("onehot") or {0, 1} ("onehot01"); multiplied by the mask by the caller
+        oh = torch.nn.functional.one_hot(data.long(), self.max_cat_size).float()
+        return oh if self.onehot01 else oh * 2 - 1
+
     def forward(self, data, mask_input , order_variables=None):
 
         if self.no_context:
@@ -267,7 +277,7 @@ class RL_EDA_generator(torch.nn.Module):
             if self.paper_input:
                 data_input = data * mask_input * 2 - 1
             else:
-                data_input_tmp = torch.nn.functional.one_hot(data.long(), self.max_cat_size).float() * 2 -1
+                data_input_tmp = self.encode_onehot(data)
                 data_input = data_input_tmp * mask_input.unsqueeze(3)
                 data_input = data_input.view(data_input.size()[0], data_input.size()[1], -1)
 
@@ -292,7 +302,7 @@ class RL_EDA_generator(torch.nn.Module):
             if self.paper_input:
                 data_input = data * torch.transpose(mask_input, 2, 3) * 2 - 1
             else:
-                data_input_tmp = torch.nn.functional.one_hot(data.long(), self.max_cat_size).float() * 2 -1
+                data_input_tmp = self.encode_onehot(data)
                 data_input = data_input_tmp * torch.transpose(mask_input, 2,3).unsqueeze(4)
                 data_input = data_input.view(data_input.size()[0], data_input.size()[1], data_input.size()[2], -1)
 

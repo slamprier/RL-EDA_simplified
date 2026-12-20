@@ -101,7 +101,8 @@ import copy
 #   (distill_gamma) = a second term {fresh, k1, cross} with beta = gamma (its pool now follows gen_order).
 #   train_hidden: True (default) train all the layers; False only the output layer (original code of this repository);
 #                 "input" the input and output layers, hidden layers frozen (paper code, GoudetOlivier/RL-EDA)
-#   input_encoding: "onehot" (default; unknown variable -> 0 inputs) or "paper" (binary only: 1 input x*mask*2-1, unknown -> -1)
+#   input_encoding: "onehot" (default; one-hot in {-1,+1}, unknown variable -> 0 inputs), "onehot01" (one-hot in {0,1},
+#                 unknown -> 0) or "paper" (binary only: 1 input x*mask*2-1, unknown -> -1)
 #   no_context: if True, the generator always gets an empty context (control: product model, learned UMDA)
 #   binary_output: "softmax" (default, 2 logits) or "sigmoid" (binary only, 1 logit, as the paper code)
 #   share_params: one network shared by all variables (default, code of this repository) or one network per variable (standard version of the paper)
