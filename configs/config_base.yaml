@@ -16,9 +16,9 @@ load_params_from: null           # path of a setter_conf.yaml to re-run (base < 
 instances_dir: ${ref_dir}/instances
 
 # ---------------- problem ----------------
-type_problem: NK                 # NK, NK3 or QUBO
+type_problem: NK                 # NK, NK3, QUBO, TRAP (concatenated deceptive trap-k) or HIFF
 dim: 64                          # N
-type_instance: 4                 # K for NK / NK3, PUBOi type t for QUBO
+type_instance: 4                 # K for NK / NK3, PUBOi type t for QUBO, k for TRAP (0 -> 5), unused for HIFF
 nb_instances_test: 10            # I instances ...
 nb_restarts: 10                  # ... x R restarts, all run in parallel on the device
 budget: 10000                    # evaluations of the objective per run

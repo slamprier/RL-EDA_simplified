@@ -14,6 +14,7 @@ from eda_strategies.FactoryStrategyEA import FactoryStrategyEA
 from eda_strategies.RL_EDA import KL_TERM_DEFAULTS
 from environment.qubo import getTensorInstances_QUBO, get_Score_trajectoriesQUBO_cuda
 from environment.nk import getTensorInstances_NK, get_Score_trajectoriesNK_cuda
+from environment.blocks import check_dims, get_Score_trajectoriesBlocks_cuda
 
 # default values of the parameters (same as the argparse defaults of main_rl_eda.py)
 DEFAULTS = dict(
@@ -51,7 +52,7 @@ def kl_terms_from_params(p):
     return [terms[j] for j in js]
 
 # score direction of each problem (scores returned / logged in the natural scale of the problem)
-SCORE_DIRECTION = {"NK": "max", "NK3": "max", "QUBO": "min"}
+SCORE_DIRECTION = {"NK": "max", "NK3": "max", "QUBO": "min", "TRAP": "max", "HIFF": "max"}
 
 
 def resolve_architecture(N, dim_variables, share_params, nh, activation, numberHiddenLayersG):
@@ -99,8 +100,13 @@ def run_experiment(type_problem, dim, type_instance, name_file=None, logger=None
             inst + sub + str(dim) + "/" + str(type_instance) + "/", p["nb_instances_test"], p["nb_restarts"],
             lambda_, dim, D, type_instance, device)
         dim_variables = [D] * N
+    elif type_problem in ("TRAP", "HIFF"):
+        # type_instance: k of the traps for TRAP (5 if 0), unused for HIFF; instances = fixed random permutations
+        k = (type_instance or 5) if type_problem == "TRAP" else 0
+        check_dims(type_problem, N, k)
+        dim_variables = [2] * N
     else:
-        raise ValueError("unknown type_problem %s (QUBO, NK or NK3)" % type_problem)
+        raise ValueError("unknown type_problem %s (QUBO, NK, NK3, TRAP or HIFF)" % type_problem)
 
     nh, activation, L = resolve_architecture(N, dim_variables, p["share_params"], p["nh"], p["activation"],
                                              p["numberHiddenLayersG"])
@@ -117,6 +123,10 @@ def run_experiment(type_problem, dim, type_instance, name_file=None, logger=None
         scores = get_Score_trajectoriesQUBO_cuda(strategy, N, p["nb_instances_test"], p["nb_restarts"], p["budget"],
                                                  lambda_, tensor_Q_test, device, p["verbose"], name_file,
                                                  logger=logger, log_every=log_every)
+    elif type_problem in ("TRAP", "HIFF"):
+        scores = get_Score_trajectoriesBlocks_cuda(strategy, type_problem, N, k, p["nb_instances_test"],
+                                                   p["nb_restarts"], p["budget"], device, p["verbose"],
+                                                   logger=logger, log_every=log_every)
     else:
         scores = get_Score_trajectoriesNK_cuda(strategy, N, type_instance, D, p["nb_instances_test"],
                                                p["nb_restarts"], p["budget"], lambda_, vectorIndex_th,
